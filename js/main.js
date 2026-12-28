@@ -1,5 +1,5 @@
-import { contact, clipsNet, floorClearance } from './contact.js';
-import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=5';
+import { contact, clipsNet, floorClearance } from './contact.js?v=6';
+import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=6';
 import * as THREE from '../vendor/three.module.min.js';
 import { buildCourt, buildCharacter, buildTable, court } from './world.js?v=5';
 import { createEffects } from './effects.js?v=4';
@@ -108,7 +108,7 @@ function sendToPlayer(hit) {
   game.t = 0;
   game.phase = 'incoming';
   game.smash = false;
-  game.spin = game.flight.segments[0].curve*1.4;
+  game.spin = game.flight.segments[0].curve*1.4 + (game.flight.twist??0)*3;
   sound.hit();
 }
 
@@ -137,7 +137,7 @@ function returnShot(hit) {
   game.t = 0;
   game.phase = 'outgoing';
   game.smash = smash;
-  game.spin = velocity.y*.34 + game.flight.segments[0].curve;
+  game.spin = velocity.y*.34 + game.flight.segments[0].curve + game.flight.twist*3;
   game.roll = kind==='톱스핀'?6:kind==='슬라이스'?-7:0;
   game.rally++;
   opp.reaction = .235-Math.min(.06,game.rally*.012);
