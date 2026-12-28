@@ -1,9 +1,9 @@
 import { contact, clipsNet, floorClearance } from './contact.js';
-import { flight, strike, at, intercept, FLOOR } from './flight.js';
+import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=motion3';
 import * as THREE from '../vendor/three.module.min.js';
-import { buildCourt, buildCharacter, buildTable, court } from './world.js';
+import { buildCourt, buildCharacter, buildTable, court } from './world.js?v=motion3';
 import { createEffects } from './effects.js';
-import { createMotion } from './motion.js';
+import { createMotion } from './motion.js?v=motion3';
 import { startCamera, startPose } from './pose.js';
 import { sound, unlockAudio } from './audio.js';
 
@@ -69,7 +69,7 @@ const game = {
   rally: 0,
   spin: 0,
 };
-const me = { x: 0, targetX: 0, y: 0, vy: 0, swing: 0, swingHand: 'right' };
+const me = { x: 0, targetX: 0, z: PLAYER_Z, targetZ: PLAYER_Z, y: 0, vy: 0, swing: 0, swingHand: 'right' };
 const opp = { x: 0, vx: 0, swing: 0, knock: 0 };
 const fx = { hitStop: 0, slow: 0, slowRate: 1, shake: 0, punch: 0, closeUp: 0 };
 let tracked = null; // 최근 카메라 인식 결과
@@ -89,7 +89,14 @@ function serve() {
 }
 
 function sendToPlayer(hit) {
-  if (hit) game.flight = strike(table.group.position,incident,opponent.bat,oppSpeed,hit,1,false);
+  if (hit) {
+    const stretched = Math.abs(opp.aim-opp.x+1.02)>1.35;
+    const side = Math.abs(me.x)>.65 ? -Math.sign(me.x) : game.rally%2?1:-1;
+    const aim = side*(stretched?1.2:2.65+Math.min(.85,game.rally*.14));
+    const depth = me.z<10?9.6:me.z>13?4.8:6.5;
+    game.flight = strike(table.group.position,incident,opponent.bat,oppSpeed,hit,1,false,
+      {aim,depth,assist:stretched?.5:.81});
+  }
   game.t = 0;
   game.phase = 'incoming';
   game.smash = false;
@@ -110,14 +117,20 @@ function sampleBat(dt) {
 
 function returnShot(hit) {
   const pos = table.group.position;
-  const smash = me.y>.35 || (velocity.length()>8 && me.power>.7);
-  game.flight = strike(pos,incident,player.bat,velocity,hit,-1,smash);
+  const kind = technique(me.stroke,me.y>.35,velocity.length());
+  const smash = kind==='스매시';
+  const input = me.stroke.aim;
+  const aim = input==null ? undefined : court.singles*.94*Math.tanh(input*2.05);
+  game.flight = strike(pos,incident,player.bat,velocity,hit,-1,smash,{kind,aim});
+  const landing = game.flight.segments[0].to.x;
+  chip(`${kind} · ${Math.abs(landing)<1?'중앙':landing<0?'왼쪽':'오른쪽'}`,'swing');
   game.t = 0;
   game.phase = 'outgoing';
   game.smash = smash;
   game.spin = velocity.y*.34 + game.flight.segments[0].curve;
+  game.roll = kind==='톱스핀'?6:kind==='슬라이스'?-7:0;
   game.rally++;
-  opp.reaction = .24;
+  opp.reaction = .24-Math.min(.055,game.rally*.009);
   opp.committed = false;
   const crossing = intercept(game.flight,OPP_Z+1.1);
   opp.aim = crossing.x;
@@ -142,6 +155,7 @@ function swing(data) {
   if (!['serve','incoming','outgoing'].includes(game.phase)) return;
   me.swing = 1;
   me.power = data.power;
+  me.stroke = data;
   me.swingHand = data.hand;
   player.hold(data.hand);
   sound.swing();
@@ -223,7 +237,7 @@ function step(dt, realDt) {
     const seg = at(path,game.t,pos,incident);
     const s = table.spin.rotation;
     const spin = game.smash ? 17 : 3.4;
-    s.x += dt * spin * path.dir;
+    s.x += dt * (spin+(outgoing?game.roll:0)) * path.dir;
     s.z += dt * (spin * .28 + game.spin);
     s.y += dt * 1.3;
     if (seg && path.total-game.t<.19) s.x += dt*path.dir*9;
@@ -261,6 +275,11 @@ function step(dt, realDt) {
   if (keys.ArrowRight || keys.KeyD) me.targetX += 11 * realDt;
   me.targetX = clamp(me.targetX, -5.2, 5.2);
   const oldX = me.x;
+  if (keys.KeyI) me.targetZ -= 6*realDt;
+  if (keys.KeyK) me.targetZ += 6*realDt;
+  me.targetZ = clamp(me.targetZ,7.4,court.baseline+1);
+  const oldZ = me.z;
+  me.z += clamp((me.targetZ-me.z)*damp(12,realDt),-9*realDt,9*realDt);
   me.x += (me.targetX - me.x) * damp(tracked ? 23 : 13, realDt);
   if (me.y > 0) {
     me.vy -= GRAVITY * dt;
@@ -272,9 +291,9 @@ function step(dt, realDt) {
   }
   me.swing = Math.max(0, me.swing - realDt / 0.38);
   const speedX = (me.x - oldX) / Math.max(realDt, 0.001);
-  player.root.position.set(me.x, me.y, PLAYER_Z);
+  player.root.position.set(me.x, me.y, me.z);
   player.body.rotation.z = lerp(player.body.rotation.z, tracked ? 0 : clamp(-speedX * 0.03, -0.3, 0.3), damp(12, realDt));
-  animateLegs(player, speedX, me.y);
+  animateLegs(player, Math.hypot(speedX,(me.z-oldZ)/Math.max(realDt,.001)), me.y);
   animateArms(realDt);
 
   sampleBat(realDt);
@@ -287,7 +306,7 @@ function step(dt, realDt) {
   // The opponent must run to the projected crossing and physically intersect the table.
   const chasing = game.phase === 'outgoing';
   const oldOpp = opp.x;
-  let goal = Math.sin(performance.now()*.0011)*1.2;
+  let goal = clamp(me.x*.34,-1.65,1.65);
   if (chasing) {
     opp.reaction -= dt;
     goal = opp.reaction > 0 ? opp.x : clamp(opp.aim+1.02,-5.6,5.6);
@@ -352,9 +371,11 @@ function animateArms(dt) {
   const live = tracked && performance.now() - trackedAt < 280;
   const r = player.chest.rotation;
   const follow = damp(24,dt);
-  r.set(lerp(r.x,live?tracked.lean:0,follow),lerp(r.y,live?tracked.yaw:0,follow),
+  player.body.rotation.y = lerp(player.body.rotation.y,live?tracked.hipTurn:0,follow);
+  player.head.rotation.set(0,lerp(player.head.rotation.y,live?tracked.headTurn:0,follow),lerp(player.head.rotation.z,live?tracked.headTilt:0,follow));
+  r.set(lerp(r.x,live?tracked.lean:0,follow),lerp(r.y,live?tracked.yaw-tracked.hipTurn:0,follow),
     lerp(r.z,live?tracked.roll:0,follow),'YXZ');
-  toChest.copy(player.chest.quaternion).invert();
+  toChest.multiplyQuaternions(player.body.quaternion,player.chest.quaternion).invert();
   for (const name of ['left', 'right']) {
     const a = player.arms[name];
     const seen = live && tracked.arms[name];
@@ -383,7 +404,7 @@ const wantPos = V(0, 0, 0);
 const wantLook = V(0, 0, 0);
 let baseFov = 42;
 function updateCamera(dt) {
-  wantPos.set(me.x * 0.72, 11 + me.y * 0.35, 27);
+  wantPos.set(me.x * 0.72, 11 + me.y * 0.35, 27+(me.z-PLAYER_Z)*.9);
   wantLook.set(me.x * 0.46, 1.2 + me.y * 0.25, -1);
   if (opp.knock) {
     wantLook.set(opp.launchX*.6,2.2,-4);
@@ -495,7 +516,8 @@ function chip(text, kind = '') {
   chipUntil = performance.now() + (kind ? 500 : 0);
 }
 
-const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],
+const BONES = [[7,2],[2,0],[0,5],[5,8],[9,10],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32],
+  [11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],
   [15,17],[15,19],[15,21],[16,18],[16,20],[16,22]];
 function drawSkeleton(points) {
   octx.clearRect(0, 0, overlay.width, overlay.height);
@@ -541,9 +563,11 @@ function onPose(lm, world, t) {
   tracked = result;
   trackedAt = performance.now();
   me.targetX = result.bodyX * 5.2;
+  me.targetZ = PLAYER_Z-result.depth*4.1;
   if (!me.swing && !result.swings.length) {
     const {left,right} = result.arms;
-    if (!!left?.raised !== !!right?.raised) player.hold(left?.raised?'left':'right');
+    if (!!left !== !!right) player.hold(left?'left':'right');
+    else if (!!left?.raised !== !!right?.raised) player.hold(left?.raised?'left':'right');
   }
   if (result.jump) { jump(result.jump.power); if (!result.swings.length) return; }
   if (result.swings.length) {
