@@ -55,14 +55,15 @@ export function createMotion() {
     for (const i of USED) {
       const p = lm[i];
       if (!p) continue;
-      const vis = p.visibility ?? 1;
+      if (!Number.isFinite(p.x+p.y)) continue;
+      const vis = p.x<-.04 || p.x>1.04 || p.y<-.04 || p.y>1.04 ? 0 : p.visibility ?? 1;
       P[i] = {
         x: smooth(`x${i}`, p.x, dt, 1.7, 12),
         y: smooth(`y${i}`, p.y, dt, 1.7, 12),
         v: vis,
       };
       const w = world?.[i];
-      if (w) {
+      if (w && Number.isFinite(w.x+w.y+w.z)) {
         W[i] = {
           x: smooth(`wx${i}`, w.x, dt, 1.4, 6),
           y: smooth(`wy${i}`, w.y, dt, 1.4, 6),
@@ -71,11 +72,16 @@ export function createMotion() {
       }
     }
     out.points = P;
-    const ls = P[L_SH], rs = P[R_SH];
-    if (!ls || !rs || ls.v < 0.5 || rs.v < 0.5) {
-      out.hint = '어깨가 보이게 조금 뒤로 가 주세요';
+    const seen = i => P[i]?.v>=.36;
+    if (!seen(L_SH) && !seen(R_SH)) {
+      out.hint = '한쪽 어깨와 팔을 보여 주세요';
       return out;
     }
+    const partial = !seen(L_SH) || !seen(R_SH);
+    // Estimate a missing shoulder for torso centering only, never for a strike.
+    const mate = (p,sign) => ({x:p.x+sign*(scale??.34)/aspect,y:p.y,v:0});
+    const ls = seen(L_SH)?P[L_SH]:mate(P[R_SH],1);
+    const rs = seen(R_SH)?P[R_SH]:mate(P[L_SH],-1);
     out.visible = true;
     lastT = t;
 
@@ -86,7 +92,7 @@ export function createMotion() {
     const hips = P[23]?.v>.55 && P[24]?.v>.55;
     const pelvisX = hips ? 1-(P[23].x+P[24].x)/2 : midX;
     const bodyX = .68*midX+.32*pelvisX;
-    const shoulderDepth = W[L_SH] && W[R_SH] ? W[L_SH].z-W[R_SH].z : 0;
+    const shoulderDepth = !partial && W[L_SH] && W[R_SH] ? W[L_SH].z-W[R_SH].z : 0;
     const yaw = Math.atan2(shoulderDepth,Math.max(.12,(W[L_SH]?.x??.2)-(W[R_SH]?.x??-.2)));
     out.yaw = clamp(yaw,-1.05,1.05);
     out.roll = clamp(Math.atan2(ls.y-rs.y,Math.max(.085,X(rs)-X(ls))),-.48,.48);
@@ -99,8 +105,8 @@ export function createMotion() {
     out.headTurn = clamp(pairYaw(7,8)-out.yaw,-.9,.9);
     out.headTilt = P[2]?.v>.5 && P[5]?.v>.5 ? clamp(Math.atan2(P[2].y-P[5].y,Math.max(.025,X(P[5])-X(P[2])))-out.roll,-.46,.46) : 0;
     const side = (a,b)=>Math.hypot(X(P[a])-X(P[b]),P[a].y-P[b].y);
-    const torso = hips ? (side(11,23)+side(12,24))*.5 : null;
-    if (hips) out.roll = clamp(.8*out.roll+.4*(side(12,24)-side(11,23))/Math.max(.12,torso),-.5,.5);
+    const torso = hips && !partial ? (side(11,23)+side(12,24))*.5 : null;
+    if (torso) out.roll = clamp(.8*out.roll+.4*(side(12,24)-side(11,23))/Math.max(.12,torso),-.5,.5);
     scale = scale === null ? width : scale + (width - scale) * Math.min(1, dt * (width > scale ? 4 : 0.8));
     const noseSeen = P[NOSE] && P[NOSE].v > 0.5;
     const noseY = noseSeen ? P[NOSE].y : midY - scale * 0.55;
@@ -122,7 +128,7 @@ export function createMotion() {
     base.depth ??= 0;
     const ratio = torso && base.torso ? .74*torso/base.torso+.26*width/base.width : width/base.width;
     const change = Math.log(clamp(ratio,.55,1.8));
-    if (jumpArmed && Math.abs(out.lean)<.46 && (hips || Math.abs(yaw)<.55)) {
+    if (!partial && jumpArmed && Math.abs(out.lean)<.46 && (hips || Math.abs(yaw)<.55)) {
       const target = Math.sign(change)*clamp((Math.abs(change)-.035)*4.6,0,1);
       base.depth += (target-base.depth)*(1-Math.exp(-dt*9));
     }
@@ -161,8 +167,9 @@ export function createMotion() {
     for (const [name, s, e, w] of [['left', L_SH, L_EL, L_WR], ['right', R_SH, R_EL, R_WR]]) {
       const hand = hands[name];
       const sh = P[s], el = P[e], wr = P[w];
-      const elSeen = el && el.v > 0.5;
-      const wrSeen = !!wr && wr.v > 0.5;
+      const elSeen = seen(s) && seen(e);
+      const wrSeen = seen(s) && seen(w);
+      if (elSeen || wrSeen) out.armVisible=true;
 
       if (elSeen && W[s] && W[e]) {
         // 게임 좌표: x 거울, y 위쪽, z 음수가 앞(상대 쪽)
@@ -187,6 +194,12 @@ export function createMotion() {
         out.arms[name].raised = wrSeen && wr.y<sh.y;
         hand.seenAt = t;
         hand.pose = out.arms[name];
+      } else if (elSeen || wrSeen) {
+        // The elbow may leave the frame during a wide single-handed swing.
+        const dir = (a,b)=>[X(b)-X(a),a.y-b.y,-.33*scale];
+        const upper=dir(sh,elSeen?el:wr);
+        out.arms[name]={upper,fore:elSeen && wrSeen?dir(el,wr):upper,raised:wrSeen && wr.y<sh.y};
+        hand.upper=hand.fore=null;
       } else if (t-hand.seenAt<.105) out.arms[name] = hand.pose;
       else hand.upper = hand.fore = null;
 

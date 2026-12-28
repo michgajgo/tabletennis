@@ -2,9 +2,9 @@ import { contact, clipsNet, floorClearance } from './contact.js';
 import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=motion3';
 import * as THREE from '../vendor/three.module.min.js';
 import { buildCourt, buildCharacter, buildTable, court } from './world.js?v=motion3';
-import { createEffects } from './effects.js';
-import { createMotion } from './motion.js?v=motion3';
-import { startCamera, startPose } from './pose.js';
+import { createEffects } from './effects.js?v=4';
+import { createMotion } from './motion.js?v=4';
+import { startCamera, startPose } from './pose.js?v=4';
 import { sound, unlockAudio } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,11 +70,12 @@ const game = {
   spin: 0,
 };
 const me = { x: 0, targetX: 0, z: PLAYER_Z, targetZ: PLAYER_Z, y: 0, vy: 0, swing: 0, swingHand: 'right' };
-const opp = { x: 0, vx: 0, swing: 0, knock: 0 };
+const opp = { x: 0, vx: 0, swing: 0 };
 const fx = { hitStop: 0, slow: 0, slowRate: 1, shake: 0, punch: 0, closeUp: 0 };
 let tracked = null; // 최근 카메라 인식 결과
 let trackedAt = 0;
-let cameraOn = false;
+let manual=false, ready=false, seenSince=0, samples=0, stopPose, connecting=false;
+let session=0, lostFrames=0;
 
 const incident = V(), oppSpeed = V(), oppLast = V(), oppCenter = V();
 function serve() {
@@ -173,34 +174,43 @@ function point(winner) {
   const i = winner === 'me' ? 0 : 1;
   game.score[i]++;
   $('score').textContent = `${game.score[0]} : ${game.score[1]}`;
-  game.phaseBeforePoint = game.phase;
   game.phase = 'point';
-  game.timer = 2.1;
+  game.timer = game.score[i]>=WIN_SCORE ? 2.5 : 2.05;
   const pos = table.group.position;
-  if (winner === 'me' && game.phaseBeforePoint==='outgoing') {
-    effects.shatter(pos, -1);
-    effects.flash('#fff1d5', .81, 6);
-    table.group.visible = false;
-    const ground = V(pos.x,.08,pos.z);
-    effects.blast(ground);
-    opp.knock = 1;
-    opp.launchX = opp.x;
-    opp.side = Math.sign(opp.x-pos.x) || 1;
-    game.timer = 2.65;
-    fx.hitStop = 0.11;
-    fx.shake = 1.3;
-    fx.slow = .64;
-    fx.slowRate = 0.35;
-    sound.crash();
-    sound.point();
-  } else {
-    effects.shatter(pos, 0.3);
-    table.group.visible = false;
-    fx.shake = 0.45;
-    effects.flash(winner==='me'?'#ffffff':'#ff5a5a',.3,3);
-    sound.crash();
-    if (winner==='me') sound.point(); else sound.lose();
+  const far=winner==='me';
+  const actor=far?opponent:player;
+  const start=actor.root.position.clone();
+  const dir=far?-1:1;
+  game.knock={actor,start,dir,side:Math.sign(start.x-pos.x)||1,duration:game.timer};
+  table.group.visible=false;
+  effects.shatter(pos,dir);
+  effects.flash('#ff775c',.64,9);
+  effects.blast(V(start.x,.08,start.z));
+  Object.assign(fx,{hitStop:.075,shake:.92,slow:.44,slowRate:.52,closeUp:0});
+  sound.crash();
+  if (far) sound.point(); else sound.lose();
+}
+
+function animateKnock(dt) {
+  const {actor,start,dir,side,duration}=game.knock;
+  const air=clamp((duration-game.timer-.045)/1.55,0,1);
+  const high=dir<0?8.8:6.2;
+  actor.root.position.set(start.x+side*air*4.3,
+    (1-air)*start.y+4*high*air*(1-air),start.z+dir*air*(dir<0?11:7));
+  actor.body.rotation.set(air*Math.PI*4,side*air*Math.PI*2,side*air*Math.PI*2);
+  animateLegs(actor,0,2);
+  for (const name of ['left','right']) {
+    const a=actor.arms[name];
+    actor.pose(name,tmpA.set(a.side,.65,.25),tmpB.set(a.side,1,-.3),damp(24,dt));
   }
+}
+
+function resetKnock() {
+  if (!game.knock) return;
+  game.knock.actor.body.rotation.set(0,0,0);
+  game.knock=null;
+  velocity.set(0,0,0);
+  sampledHand=null;
 }
 
 function finish() {
@@ -216,10 +226,12 @@ function finish() {
 }
 
 function restart() {
+  resetKnock();
   game.score = [0, 0];
   $('score').textContent = '0 : 0';
   $('result').hidden = true;
-  game.phase = 'serve';
+  game.phase = manual?'serve':'menu';
+  if (!manual) waitForPose('한쪽 어깨와 팔을 보여 주세요');
   game.timer = 1.2;
 }
 
@@ -257,8 +269,10 @@ function step(dt, realDt) {
     if (game.timer <= 0) {
       if (Math.max(...game.score) >= WIN_SCORE) finish();
       else {
+        resetKnock();
         game.phase = 'serve';
-        game.timer = 0.5;
+        game.timer = 1;
+        if (!ready && !manual) $('waiting').hidden=false;
       }
     }
   } else if (game.phase === 'over') {
@@ -321,22 +335,17 @@ function step(dt, realDt) {
   opp.vx += clamp(wanted-opp.vx,-13*dt,13*dt);
   opp.x += opp.vx*dt;
   opp.swing = Math.max(0,opp.swing-dt/.32);
-  if (game.phase !== 'point') opp.knock = 0;
-  const k = opp.knock;
-  const air = k ? clamp((2.65-game.timer-.1)/1.95,0,1) : 0;
-  opponent.root.position.set(k ? opp.launchX+opp.side*air*6 : opp.x,
-    32*air*(1-air), OPP_Z-air*10);
-  opponent.body.rotation.set(-air*Math.PI*4,air*Math.PI*2,air*2*Math.PI);
+  opponent.root.position.set(opp.x,0,OPP_Z);
   animateLegs(opponent,(opp.x-oldOpp)/Math.max(dt,.001),0);
   for (const name of ['left','right']) {
     const a = opponent.arms[name];
-    if (k) opponent.pose(name,tmpA.set(a.side,.8,.2),null,damp(14,dt));
-    else if (name==='right' && opp.swing>0) {
+    if (name==='right' && opp.swing>0) {
       const reach = chasing && opp.committed ? opp.reach + (opp.swing-.5)*.55 : .48;
       const high = clamp((pos.y-1.41)*1.05,-.95,.95);
       opponent.pose(name,tmpA.set(reach,high,-.9),tmpB.set(reach,high,-1),damp(32,dt));
     } else opponent.pose(name,a.rest,a.restFore,damp(10,dt));
   }
+  if (game.knock && (game.phase==='point'||game.phase==='over')) animateKnock(realDt);
   opponent.bat.children[2].getWorldPosition(oppCenter);
   oppSpeed.lerp(tmpA.subVectors(oppCenter,oppLast).divideScalar(Math.max(.001,dt)),damp(45,dt));
   oppLast.copy(oppCenter);
@@ -406,9 +415,16 @@ let baseFov = 42;
 function updateCamera(dt) {
   wantPos.set(me.x * 0.72, 11 + me.y * 0.35, 27+(me.z-PLAYER_Z)*.9);
   wantLook.set(me.x * 0.46, 1.2 + me.y * 0.25, -1);
-  if (opp.knock) {
-    wantLook.set(opp.launchX*.6,2.2,-4);
-    wantPos.set(me.x*.55,9.5,26);
+  if (game.knock) {
+    const {actor,dir,start}=game.knock;
+    const p=actor.root.position;
+    if (dir<0) {
+      wantLook.set(p.x*.7,2+p.y*.59,-9);
+      wantPos.set(start.x*.4,7.5,19);
+    } else {
+      wantLook.set(p.x,1.4+p.y*.76,p.z-2);
+      wantPos.set(start.x-4,8,p.z+15);
+    }
     fx.closeUp = 0;
   } else if (fx.closeUp > 0.01) {
     // 강타 순간: 캐릭터 뒤로 바짝 붙는다
@@ -466,6 +482,8 @@ function frame(now) {
   const elapsed = (now - last) / 1000;
   last = now;
   const realDt = clamp(elapsed, 0.0001, 0.05);
+  if (!manual && ready && (now-trackedAt>650 || lostFrames>=3 || document.hidden)) waitForPose('인식이 끊겨 잠시 멈췄어요');
+  const paused = !manual && !ready && !['menu','point','over'].includes(game.phase);
   let dt = realDt;
   if (fx.hitStop > 0) {
     fx.hitStop -= realDt;
@@ -476,7 +494,7 @@ function frame(now) {
   }
   // Small steps prevent fast rackets and rotating tabletops tunnelling on slow displays.
   const count = Math.ceil(realDt*180);
-  if (fx.hitStop<=0) {
+  if (fx.hitStop<=0 && !paused) {
     for (let i=0;i<count;i++) {
       step(dt/count,realDt/count);
       if (fx.hitStop>0) break;
@@ -522,7 +540,7 @@ const BONES = [[7,2],[2,0],[0,5],[5,8],[9,10],[23,25],[25,27],[24,26],[26,28],[2
 function drawSkeleton(points) {
   octx.clearRect(0, 0, overlay.width, overlay.height);
   if (!points) return;
-  const at = (i) => (points[i] && points[i].v > 0.5 ? [(1 - points[i].x) * overlay.width, points[i].y * overlay.height] : null);
+  const at = (i) => (points[i] && points[i].v >= .36 ? [(1 - points[i].x) * overlay.width, points[i].y * overlay.height] : null);
   octx.lineWidth = overlay.width / 90;
   octx.lineCap = 'round';
   octx.strokeStyle = '#ffffff';
@@ -545,9 +563,20 @@ function drawSkeleton(points) {
   }
 }
 
+function waitForPose(text) {
+  ready=false;
+  samples=0;
+  tracked=null;
+  me.swing=0;
+  $('waiting').hidden=['over','point'].includes(game.phase);
+  $('waiting').dataset.ready='false';
+  $('guide').textContent=text;
+}
+
 function onPose(lm, world, t) {
+  if (manual || document.hidden) return;
   const aspect = video.videoWidth / video.videoHeight || 4 / 3;
-  if (overlay.width !== video.videoWidth && video.videoWidth) {
+  if ((overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) && video.videoWidth) {
     overlay.width = video.videoWidth;
     overlay.height = video.videoHeight;
     $('camera').style.aspectRatio = `${aspect}`;
@@ -555,13 +584,21 @@ function onPose(lm, world, t) {
   const result = motion.update(lm,world,t,aspect,performance.now()-t);
   drawSkeleton(result.points);
   const quiet = performance.now() > chipUntil;
-  if (!result.visible) {
-    tracked = null;
-    if (quiet) chip(result.hint);
+  if (!result.visible || !result.armVisible) {
+    lostFrames++;
+    if (!ready) {
+      samples=0;
+      $('waiting').dataset.ready='false';
+      $('guide').textContent='한쪽 어깨와 팔을 보여 주세요';
+    }
+    if (quiet) chip(result.hint || '팔을 보여 주세요');
     return;
   }
   tracked = result;
+  lostFrames=0;
+  if (!samples || performance.now()-trackedAt>650) { seenSince=performance.now(); samples=0; }
   trackedAt = performance.now();
+  samples++;
   me.targetX = result.bodyX * 5.2;
   me.targetZ = PLAYER_Z-result.depth*4.1;
   if (!me.swing && !result.swings.length) {
@@ -569,6 +606,16 @@ function onPose(lm, world, t) {
     if (!!left !== !!right) player.hold(left?'left':'right');
     else if (!!left?.raised !== !!right?.raised) player.hold(left?.raised?'left':'right');
   }
+  if (!ready) {
+    $('waiting').dataset.ready='true';
+    $('guide').textContent='동작 확인 중';
+    if (samples<3 || trackedAt-seenSince<320) return;
+    ready=true;
+    $('waiting').hidden=true;
+    if (game.phase==='menu') game.phase='serve';
+    if (game.phase==='serve') game.timer=1.2;
+  }
+  if (game.phase==='point' || game.phase==='over') return;
   if (result.jump) { jump(result.jump.power); if (!result.swings.length) return; }
   if (result.swings.length) {
     const best = result.swings.reduce((a, b) => (b.power > a.power ? b : a));
@@ -580,26 +627,61 @@ function onPose(lm, world, t) {
   }
 }
 
+function disconnect() {
+  session++;
+  stopPose?.();
+  stopPose=null;
+  video.srcObject?.getTracks().forEach(track=>track.stop());
+  video.srcObject=null;
+  connecting=false;
+  drawSkeleton(null);
+}
+
+function cameraError(reason) {
+  disconnect();
+  const text = reason==='NotAllowedError'?'브라우저에서 카메라를 허용해 주세요':
+    reason==='NotFoundError'?'연결된 카메라가 없어요':
+    reason==='NotReadableError'?'다른 앱에서 카메라를 사용 중이에요':
+    reason==='model'?'동작 인식을 불러오지 못했어요':
+    reason==='unsupported'?'카메라를 지원하는 브라우저에서 열어 주세요':'카메라 연결이 끊겼어요';
+  waitForPose(text);
+  chip('눌러서 다시 연결');
+  $('camera').setAttribute('aria-label','카메라 다시 연결');
+  $('manual').hidden=false;
+}
+
 async function enableCamera() {
-  if (cameraOn) return motion.recalibrate();
-  cameraOn = true;
+  if (connecting) return;
+  manual=false;
+  motion.recalibrate();
+  if (stopPose && ready) {
+    waitForPose('기준 자세를 다시 맞추고 있어요');
+    return;
+  }
+  disconnect();
+  const id=session;
+  connecting=true;
+  $('manual').hidden=true;
   $('camera').hidden = false;
+  $('camera').setAttribute('aria-label','카메라 화면. 누르면 기준 자세를 다시 맞춰요');
+  waitForPose('카메라 연결 중');
   chip('카메라 켜는 중');
   try {
     await startCamera(video);
-  } catch {
-    cameraOn = false;
-    chip('카메라 권한을 허용하고 눌러 주세요');
+  } catch (e) {
+    if (id===session) cameraError(e.message==='unsupported'?e.message:e.name);
     return;
   }
-  chip('동작 인식 준비 중');
-  try {
-    await startPose(video, onPose);
-    if (!tracked) chip('어깨와 팔이 보이게 서 주세요');
-  } catch {
-    cameraOn = false;
-    chip('인식을 못 불러왔어요. 눌러서 다시');
+  if (id!==session) return;
+  connecting=false;
+  video.srcObject.getVideoTracks()[0].onended=()=>{ if(id===session) cameraError('video'); };
+  function status(text) {
+    if (id!==session) return;
+    waitForPose(text);
+    chip(text);
   }
+  status('동작 인식 준비 중');
+  stopPose=startPose(video,onPose,status,reason=>{if(id===session) cameraError(reason);});
 }
 
 restart();
@@ -608,6 +690,18 @@ window.addEventListener("pointerdown", unlockAudio, {once:true});
 window.addEventListener("keydown", unlockAudio, {once:true});
 $('again').addEventListener('click', restart);
 $('camera').addEventListener('click', enableCamera);
+$('manual').addEventListener('click',()=>{
+  disconnect();
+  manual=true;
+  $('waiting').hidden=true;
+  $('camera').hidden=true;
+  if (game.phase==='menu') game.phase='serve';
+});
+document.addEventListener('visibilitychange',()=>{
+  if (manual || !stopPose) return;
+  if (document.hidden) waitForPose('잠시 멈췄어요');
+  else video.play().catch(()=>cameraError('video'));
+});
 
 // ── 터치 · 마우스 · 키보드 ──
 let touch = null;
