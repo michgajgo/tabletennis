@@ -38,7 +38,16 @@ export function flight(from,dir,speed,vx,loft,spin,smash,depth) {
 
 // Normal restitution in the moving racket's frame, with attenuated tangential
 // impulse. Keep the longitudinal speed playable for the oversized spinning table.
-export function strike(from,incident,bat,batSpeed,hit,dir,smash) {
+export function technique(stroke,airborne,speed) {
+  if (airborne || (stroke.overhead && stroke.up<-.32 && stroke.power>.52)) return '스매시';
+  if (stroke.up>.77 && stroke.power<.65) return '로브';
+  if (stroke.up>.38) return '톱스핀';
+  if (stroke.up<-.38) return '슬라이스';
+  if ((speed>8 || stroke.drive>.55) && stroke.power>.7) return stroke.aim==null?'스매시':'스트라이크';
+  return stroke.backhand?'백핸드':'포핸드';
+}
+
+export function strike(from,incident,bat,batSpeed,hit,dir,smash,control={}) {
   const normal = new Vector3(0,0,-1).transformDirection(bat.matrixWorld);
   const center = bat.children[2].getWorldPosition(new Vector3());
   const offset = hit.clone().sub(center);
@@ -47,11 +56,31 @@ export function strike(from,incident,bat,batSpeed,hit,dir,smash) {
   const approach = Math.max(0,-relative.dot(normal));
   const reflected = incident.clone().addScaledVector(normal,1.78*approach);
   const drive = clamp(swing.z*dir,0,16);
-  const speed = (smash ? 38 : dir>0 ? 14.5 : 17.5) + drive*.37;
+  const {kind,aim,assist=.77} = control;
+  const top = kind==='톱스핀', slice = kind==='슬라이스', lob = kind==='로브';
+  const speed = (smash ? 38 : lob?14 : slice?16 : top?21 : kind==='스트라이크'?28 : dir>0 ? 14.5 : 17.5) + drive*.37;
   const vx = .33*reflected.x + .17*swing.x + offset.x*2;
   const loft = clamp(.06*reflected.y+.09*swing.y+normal.y*1.3+offset.y,-2.1,2.1);
   const spin = clamp((swing.x*.12+offset.x*3)*dir,-2.6,2.6);
-  return flight(from,dir,speed,vx,loft,spin,smash,smash?8.6:6.2);
+  const depth = control.depth ?? (smash?8.6:lob?10:slice?5.8:top?8.2:kind==='스트라이크'?9:6.2);
+  const path = flight(from,dir,speed,vx,loft*(aim==null?1:.48),spin,smash,depth);
+  const [first,second] = path.segments;
+  // Blend the unassisted impact with a landing target, preserving continuous
+  // velocity at the bounce except for surface friction and spin transfer.
+  if (Number.isFinite(aim)) {
+    first.v.x += (aim-first.to.x)*assist/first.time;
+    first.to.x = from.x+first.time*(first.v.x+.5*spin*first.time);
+    const friction = slice?.65:top?.95:.82;
+    second.v.x = (first.v.x+spin*first.time)*friction;
+    second.v.z = first.v.z*friction;
+    second.v.y *= slice?.76:top?1.15:1;
+    second.time = 2*second.v.y/second.gravity;
+    second.to.copy(second.from).addScaledVector(second.v,second.time);
+    second.to.y = FLOOR;
+    second.to.x += .5*second.curve*second.time**2;
+    path.total = first.time+second.time;
+  }
+  return path;
 }
 
 export function intercept(path,z) {

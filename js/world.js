@@ -40,11 +40,13 @@ export function buildCourt(scene) {
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
-  flat(16.8, 37, lambert(0x1466ee), 0, 0.02, 0);
+  flat(18.3*m,36.6*m,lambert(0x225ec8),0,.018,0);
+  flat(court.doubles*2,court.baseline*2,lambert(0x1466ee),0,.022,0);
 
   const white = lambert(0xffffff);
   const W = .095;
   const {singles,doubles,baseline,service,post:edge,height} = court;
+  for (const side of [-1,1]) flat(W,.1*m,white,0,.05,side*(baseline-.1*m));
   for (const x of [-doubles,-singles,singles,doubles]) flat(W,2*baseline,white,x,.04,0);
   for (const z of [-baseline,baseline]) flat(2*doubles+W,W,white,0,.045,z);
   for (const z of [-service,service]) flat(2*singles,W,white,0,.045,z);
@@ -160,6 +162,7 @@ export function buildCharacter(shirtColor) {
     root,
     body,
     chest,
+    head,
     legs,
     arms,
     bat,
@@ -203,7 +206,12 @@ export function buildTable() {
   for (const z of [-1, 1]) spin.add(part(box, line, 3.5, 0.03, 0.1, 0, 0.45, z, false));
   for (const x of [-1.7, 1.7]) spin.add(part(box, line, 0.1, 0.03, 2.1, x, 0.45, 0, false));
   spin.add(part(box, line, 3.4, 0.03, 0.05, 0, 0.45, 0, false));
-  spin.add(part(box, lambert(TABLE_COLORS.net), 0.06, 0.34, 2.3, 0, 0.6, 0));
+  spin.add(part(box, lambert(TABLE_COLORS.net,{transparent:true,opacity:.78}), .045,.34,2.3,0,.6,0));
+  for (const side of [-1,1]) {
+    spin.add(part(box,leg,.08,.46,.08,0,.57,side*1.12));
+    spin.add(part(box,leg,3.36,.13,.09,0,.2,side*.94));
+    spin.add(part(box,leg,2.8,.08,.08,0,-.38,side*.75));
+  }
   spin.add(part(box, line, 0.09, 0.06, 2.3, 0, 0.79, 0, false));
   for (const x of [-1.4, 1.4]) {
     for (const z of [-0.75, 0.75]) spin.add(part(box, leg, 0.16, 1.15, 0.16, x, -0.3, z));
