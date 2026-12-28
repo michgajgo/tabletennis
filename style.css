@@ -119,3 +119,12 @@ li b { display: inline-block; min-width: 44px; color: #c8323f; }
 }
 .card button.primary { background: #1466ee; color: #fff; font-size: 18px; margin-top: 8px; margin-bottom: 6px; }
 button:focus-visible { outline: 3px solid #ff8a1f; outline-offset: 2px; }
+
+#call {
+  position: fixed; left: 50%; top: 30%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100vw - 32px); box-sizing: border-box;
+  padding: 10px 22px; border-radius: 999px; background: #fffef9; color: #13233f;
+  font-size: clamp(17px, 2.6vw, 26px); font-weight: 800; text-align: center;
+  word-break: keep-all; pointer-events: none;
+}
+#call[hidden] { display: none; }
