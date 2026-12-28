@@ -28,7 +28,7 @@ export function createEffects(scene, flashEl) {
   const sparks = pool(70);
   const debris = pool(92);
   const shock = new THREE.Mesh(new THREE.RingGeometry(.82,1,48),
-    new THREE.MeshBasicMaterial({color:0xfff2cb,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
+    new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
   shock.rotation.x = -Math.PI/2;
   shock.visible = false;
   scene.add(shock);
@@ -91,9 +91,9 @@ export function createEffects(scene, flashEl) {
       for (let i=0;i<36;i++) {
         const angle = i*2.4;
         const speed = rand(5,18);
-        const d = rand(.25,1.05);
-        emit(debris.take(), pos, [0xff8c31,0xffdc58,0xfff9de,0x435065][i%4],
-          [d,d*.75,d], [Math.cos(angle)*speed,rand(3,15),Math.sin(angle)*speed],rand(.4,1.05),true);
+        const d = rand(.32,1.16);
+        emit(debris.take(), pos, [0x1857cf,0xf4f8ff,0xffffff,0x193060][i%4],
+          [d,d*.51,d], [Math.cos(angle)*speed,rand(5,17),Math.sin(angle)*speed],rand(.65,1.35),true);
       }
     },
     // 탁구대가 조각조각 부서진다

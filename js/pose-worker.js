@@ -1,15 +1,11 @@
 // 관절 인식은 별도 작업자에서 돌려 게임 화면이 끊기지 않게 한다
 let landmarker = null;
 
-async function createLandmarker(vision, fileset, model, delegate) {
+async function createLandmarker(vision, fileset, model, delegate, options) {
   return vision.PoseLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath: model, delegate },
     canvas: typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : undefined,
-    runningMode: 'VIDEO',
-    numPoses: 1,
-    minPoseDetectionConfidence: 0.5,
-    minPosePresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
+    ...options,
   });
 }
 
@@ -19,9 +15,9 @@ self.onmessage = async ({ data }) => {
       const vision = await import(`${data.base}/vision_bundle.mjs`);
       const fileset = await vision.FilesetResolver.forVisionTasks(`${data.base}/wasm`);
       try {
-        landmarker = await createLandmarker(vision, fileset, data.model, 'GPU');
+        landmarker = await createLandmarker(vision, fileset, data.model, 'GPU', data.options);
       } catch {
-        landmarker = await createLandmarker(vision, fileset, data.model, 'CPU');
+        landmarker = await createLandmarker(vision, fileset, data.model, 'CPU', data.options);
       }
       self.postMessage({ type: 'ready' });
     } catch (error) {

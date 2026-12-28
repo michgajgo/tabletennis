@@ -1,98 +1,112 @@
-// 카메라를 켜고 영상 프레임을 인식기에 보낸다
-const VERSION = '0.10.14';
-const BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision' + '@' + VERSION;
-const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
-
-function startWorker() {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./pose-worker.js', import.meta.url));
-    const timer = setTimeout(() => fail('timeout'), 30000);
-    function fail(message) {
-      clearTimeout(timer);
-      worker.terminate();
-      reject(new Error(message));
-    }
-    worker.onerror = () => fail('worker');
-    worker.onmessage = ({ data }) => {
-      if (data.type === 'ready') {
-        clearTimeout(timer);
-        resolve(worker);
-      } else if (data.type === 'error') fail(data.message);
-    };
-    worker.postMessage({ type: 'init', base: BASE, model: MODEL });
-  });
-}
-
-// 작업자를 못 쓰는 기기를 위한 예비 방식
-async function startOnPage() {
-  const vision = await import(`${BASE}/vision_bundle.mjs`);
-  const fileset = await vision.FilesetResolver.forVisionTasks(`${BASE}/wasm`);
-  return vision.PoseLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: MODEL, delegate: 'GPU' },
-    runningMode: 'VIDEO',
-    numPoses: 1,
-  });
-}
+// Keep the model and its runtime on the same origin as the game.
+const base = new URL('../vendor/vision',import.meta.url).href;
+const model = `${base}/pose_lite.task`;
+const options = { runningMode:'VIDEO', numPoses:1, minPoseDetectionConfidence:.36,
+  minPosePresenceConfidence:.38, minTrackingConfidence:.4 };
 
 export async function startCamera(video) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
   const stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
-    audio: false,
+    video:{ facingMode:'user', width:{ideal:640}, height:{ideal:480}, frameRate:{ideal:30} },
+    audio:false,
   });
+  video.muted = true;
+  video.playsInline = true;
   video.srcObject = stream;
   await video.play();
 }
 
-export async function startPose(video, onResult) {
-  let worker = null;
-  let local = null;
-  try {
-    worker = await startWorker();
-  } catch {
-    local = await startOnPage();
+export function startPose(video,onResult,onStatus,onFailure) {
+  let worker, local, raf, timer, stopped=false, busy=false, fallback=false;
+  let lastVideoTime=-1, lastFrame=performance.now(), lastSent=-100, emptySince=0;
+  function stop() {
+    stopped=true;
+    cancelAnimationFrame(raf);
+    clearTimeout(timer);
+    worker?.terminate();
+    local?.close();
   }
-
-  let busy = false;
-  let lastVideoTime = -1;
-  let latestTime = video.currentTime;
-  let lastStamp = 0;
-
-  if (worker) {
-    worker.onmessage = ({ data }) => {
-      busy = false;
-      if (data.type === 'result') {
-        onResult(data.lm, data.world, data.t);
-        // Process the newest frame immediately if it arrived during inference.
-        send();
-      }
-    };
+  function fail(reason) {
+    if (stopped) return;
+    stop();
+    onFailure(reason);
   }
-
-  async function send() {
-    if (busy || document.hidden || video.readyState < 2 || latestTime === lastVideoTime) return;
-    lastVideoTime = latestTime;
-    const t = Math.max(lastStamp + 1, performance.now());
-    lastStamp = t;
-    busy = true;
+  async function useCPU() {
+    if (stopped || fallback) return;
+    fallback=true;
+    worker?.terminate();
+    worker=null;
+    cancelAnimationFrame(raf);
+    clearTimeout(timer);
+    timer=setTimeout(()=>fail('model'),30000);
+    onStatus('인식 방식 전환 중');
     try {
-      if (worker) {
-        const bitmap = await createImageBitmap(video);
-        worker.postMessage({ type: 'frame', bitmap, t }, [bitmap]);
-      } else {
-        const r = local.detectForVideo(video, t);
-        busy = false;
-        onResult(r.landmarks[0] || null, r.worldLandmarks[0] || null, t);
-      }
-    } catch {
-      busy = false;
+      const vision=await import(`${base}/vision_bundle.mjs`);
+      const files=await vision.FilesetResolver.forVisionTasks(`${base}/wasm`);
+      const detector=await vision.PoseLandmarker.createFromOptions(files,{
+        ...options,baseOptions:{modelAssetPath:model,delegate:'CPU'},
+      });
+      if (stopped) return detector.close();
+      local=detector;
+      ready();
+    } catch { fail('model'); }
+  }
+  function ready() {
+    clearTimeout(timer);
+    busy=false;
+    lastFrame=performance.now();
+    onStatus('어깨와 한쪽 팔을 보여 주세요');
+    raf=requestAnimationFrame(loop);
+  }
+  async function send(t) {
+    busy=true;
+    if (worker) {
+      timer=setTimeout(useCPU,4500);
+      try {
+        const bitmap=await createImageBitmap(video);
+        if (stopped || !worker) return bitmap.close();
+        worker.postMessage({type:'frame',bitmap,t},[bitmap]);
+      } catch { useCPU(); }
+    } else {
+      let result;
+      try { result=local.detectForVideo(video,t); }
+      catch { return fail('model'); }
+      busy=false;
+      onResult(result.landmarks[0],result.worldLandmarks[0],t);
     }
   }
-
-  const next = video.requestVideoFrameCallback?.bind(video) ?? requestAnimationFrame;
-  const loop = (_,meta) => {
-    latestTime = meta?.mediaTime ?? video.currentTime;
-    next(loop);
-    if (!document.hidden) send();
-  };
-  loop();
+  function loop(t) {
+    if (stopped) return;
+    raf=requestAnimationFrame(loop);
+    if (document.hidden) { lastFrame=t; return; }
+    if (busy) return;
+    if (video.readyState<2 || lastVideoTime===video.currentTime) {
+      if (t-lastFrame>5000) fail('video');
+      return;
+    }
+    if (t-lastSent<(local?46:28)) return;
+    lastVideoTime=video.currentTime;
+    lastFrame=lastSent=t;
+    send(t);
+  }
+  try {
+    worker=new Worker(new URL('./pose-worker.js?v=4',import.meta.url));
+    timer=setTimeout(useCPU,15000);
+    worker.onerror=e=>{ e.preventDefault(); useCPU(); };
+    worker.onmessage=({data})=>{
+      if (stopped || fallback) return;
+      clearTimeout(timer);
+      if (data.type==='ready') ready();
+      else if (data.type==='result') {
+        busy=false;
+        // Some mobile GPU paths return empty frames instead of reporting a failure.
+        if (data.lm) emptySince=0;
+        else if (!emptySince) emptySince=performance.now();
+        else if (performance.now()-emptySince>6000) return useCPU();
+        onResult(data.lm,data.world,data.t);
+      } else useCPU();
+    };
+    worker.postMessage({type:'init',base,model,options});
+  } catch { useCPU(); }
+  return stop;
 }
