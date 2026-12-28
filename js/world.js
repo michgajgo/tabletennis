@@ -5,6 +5,10 @@ const lambert = (color, extra) => new THREE.MeshLambertMaterial({ color, ...extr
 const box = new THREE.BoxGeometry(1, 1, 1);
 const sphere = new THREE.SphereGeometry(1, 16, 12);
 const DOWN = new THREE.Vector3(0, -1, 0);
+// World units per metre: preserve baseline depth while using tennis proportions.
+const m = 30.4 / 23.77;
+export const court = { singles:4.115*m, doubles:5.485*m, baseline:11.885*m,
+  service:6.4*m, post:6.399*m, height:x=>m*(.914+.156*Math.min(1,(x/(6.399*m))**2)) };
 
 function part(geo, material, sx, sy, sz, x = 0, y = 0, z = 0, shadow = true) {
   const m = new THREE.Mesh(geo, material);
@@ -36,20 +40,29 @@ export function buildCourt(scene) {
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
-  flat(13.6, 34, lambert(0x1466ee), 0, 0.02, 0);
+  flat(16.8, 37, lambert(0x1466ee), 0, 0.02, 0);
 
   const white = lambert(0xffffff);
-  const W = 0.14;
-  for (const x of [-5.8, -4.5, 4.5, 5.8]) flat(W, 30.4, white, x, 0.04, 0);
-  for (const z of [-15.2, 15.2]) flat(11.74, W, white, 0, 0.045, z);
-  for (const z of [-7.6, 7.6]) flat(9, W, white, 0, 0.045, z);
-  flat(W, 15.2, white, 0, 0.05, 0);
+  const W = .095;
+  const {singles,doubles,baseline,service,post:edge,height} = court;
+  for (const x of [-doubles,-singles,singles,doubles]) flat(W,2*baseline,white,x,.04,0);
+  for (const z of [-baseline,baseline]) flat(2*doubles+W,W,white,0,.045,z);
+  for (const z of [-service,service]) flat(2*singles,W,white,0,.045,z);
+  flat(W,2*service,white,0,.05,0);
 
   const netMat = lambert(0x12233f, { transparent: true, opacity: 0.82 });
-  scene.add(part(box, netMat, 13, 1.25, 0.07, 0, 0.68, 0));
-  scene.add(part(box, white, 13.1, 0.17, 0.12, 0, 1.36, 0));
+  for (const tape of [false,true]) {
+    const geo = new THREE.BoxGeometry(edge*2,1,tape?.1:.05,32);
+    const p = geo.attributes.position;
+    for (let i=0;i<p.count;i++) {
+      const top = height(p.getX(i));
+      p.setY(i,p.getY(i)>0 ? top-(tape?0:.095) : tape?top-.095:.035);
+    }
+    geo.computeVertexNormals();
+    scene.add(part(geo,tape?white:netMat,1,1,1));
+  }
   const post = lambert(0x161b24);
-  for (const x of [-6.55, 6.55]) scene.add(part(box, post, 0.22, 1.65, 0.22, x, 0.82, 0));
+  for (const x of [-edge,edge]) scene.add(part(box,post,.18,1.5,.18,x,.75,0));
 
   const wall = part(box, lambert(0x3a5c52), 34, 10, 0.8, 0, 5, -26);
   wall.castShadow = false;
@@ -72,6 +85,7 @@ function racket() {
 
 export function buildCharacter(shirtColor) {
   const root = new THREE.Group();
+  root.scale.setScalar(.64);
   const body = new THREE.Group();
   root.add(body);
   const shirt = lambert(shirtColor);
@@ -88,12 +102,16 @@ export function buildCharacter(shirtColor) {
     body.add(leg);
     return leg;
   });
+  const chest = new THREE.Group();
+  chest.position.y = 1;
+  body.add(chest);
   // 아래가 살짝 좁은 각진 몸통
   const torsoGeo = new THREE.CylinderGeometry(1, 0.82, 1, 4, 1);
   torsoGeo.rotateY(Math.PI / 4);
   torsoGeo.computeVertexNormals();
   const torso = part(torsoGeo, shirt, 1.05, 1.4, 0.68, 0, 1.68, 0);
-  body.add(torso);
+  torso.position.y -= 1;
+  chest.add(torso);
 
   const head = new THREE.Group();
   head.position.set(0, 3.08, 0);
@@ -107,7 +125,8 @@ export function buildCharacter(shirtColor) {
   head.add(part(sphere, dark, 0.4, 0.44, 0.2, 0, -0.04, 0.66, false));
   head.add(part(sphere, tan, 0.33, 0.25, 0.3, 0, -0.22, -0.68));
   head.add(part(sphere, dark, 0.11, 0.08, 0.08, 0, -0.14, -0.96, false));
-  body.add(head);
+  head.position.y -= 1;
+  chest.add(head);
 
   const arm = (side) => {
     const shoulder = new THREE.Group();
@@ -121,7 +140,8 @@ export function buildCharacter(shirtColor) {
     hand.position.y = -0.68;
     elbow.add(hand);
     shoulder.add(elbow);
-    body.add(shoulder);
+    shoulder.position.y -= 1;
+    chest.add(shoulder);
     const rest = new THREE.Vector3(side * 0.75, -0.66, -0.1).normalize();
     const restFore = new THREE.Vector3(side * 0.6, -0.2, -0.75).normalize();
     return { side, shoulder, elbow, hand, rest, restFore, upper: rest.clone(), fore: restFore.clone() };
@@ -132,10 +152,14 @@ export function buildCharacter(shirtColor) {
 
   const qa = new THREE.Quaternion();
   const qb = new THREE.Quaternion();
+  const wrist = new THREE.Euler(0,0,0,'YXZ');
+  const gripAxis = new THREE.Vector3();
+  const handAxis = new THREE.Vector3();
   const vA = new THREE.Vector3();
   return {
     root,
     body,
+    chest,
     legs,
     arms,
     bat,
@@ -146,7 +170,7 @@ export function buildCharacter(shirtColor) {
       arms[name].hand.add(bat);
     },
     // upper/fore는 몸 기준 방향 벡터
-    pose(name, upper, fore, k) {
+    pose(name, upper, fore, k, grip = null) {
       const a = arms[name];
       a.upper.lerp(vA.copy(upper).normalize(), k).normalize();
       a.fore.lerp(vA.copy(fore || upper).normalize(), k).normalize();
@@ -154,6 +178,14 @@ export function buildCharacter(shirtColor) {
       a.shoulder.quaternion.copy(qa);
       qb.setFromUnitVectors(DOWN, a.fore);
       a.elbow.quaternion.copy(qa.invert().multiply(qb));
+      if (this.holding === name) {
+        // Keep strings presented to the court as the forearm turns through the stroke.
+        gripAxis.copy(a.fore);
+        if (grip) gripAxis.lerp(handAxis.copy(grip).normalize(),.56).normalize();
+        wrist.set(gripAxis.y*.24,-gripAxis.x*.26,Math.atan2(gripAxis.x + a.side*.12,-gripAxis.y+.17),'YXZ');
+        qa.setFromEuler(wrist).premultiply(qb.invert());
+        bat.quaternion.slerp(qa,Math.min(1,k*2.4));
+      }
     },
   };
 }
