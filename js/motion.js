@@ -16,11 +16,12 @@ function oneEuro(minCutoff, beta) {
 }
 
 export function createMotion() {
-  let filters, lastT, scale, base, centerSum, centerN, center, jumpArmed, offSince, liftHist, hands;
+  let lastYaw, filters, lastT, scale, base, centerSum, centerN, center, jumpArmed, offSince, liftHist, hands;
 
   function reset() {
     filters = new Map();
     lastT = null;
+    lastYaw = null;
     scale = null;
     base = null;
     centerSum = 0;
@@ -164,6 +165,8 @@ export function createMotion() {
     if (hipY!==null) base.hipY += (hipY-base.hipY)*k;
     if (footY!==null) base.footY += (footY-base.footY)*k;
 
+    const turnRate = lastYaw===null ? 0 : (out.yaw-lastYaw)/dt;
+    lastYaw = out.yaw;
     for (const [name, s, e, w] of [['left', L_SH, L_EL, L_WR], ['right', R_SH, R_EL, R_WR]]) {
       const hand = hands[name];
       const sh = P[s], el = P[e], wr = P[w];
@@ -233,7 +236,19 @@ export function createMotion() {
       const speed = dist / Math.max(1 / 60, t - from.t);
       // Shoulder widths per second. Keep the peak briefly, since the racket often
       // contacts the tabletop just after the wrist starts slowing down.
-      hand.peak = Math.max(Math.min(speed,14),(hand.peak||0)*Math.exp(-dt*6));
+      // A racket whips faster than the windowed average: add how fast the wrist is
+      // still accelerating, how fast the shoulders turn and how long the lever is.
+      const prev = hand.hist.at(-2);
+      const instant = Math.hypot(now.x-prev.x,now.y-prev.y,now.z-prev.z)/Math.max(1/60,now.t-prev.t);
+      hand.accel = (hand.accel||0)*.5 + .5*(instant-(prev.instant??instant))/dt;
+      now.instant = instant;
+      const reach = Math.hypot(X(tip)-X(sh),tip.y-sh.y)/scale;
+      hand.reach = Math.max(reach,(hand.reach||0)*Math.exp(-dt*.3));
+      const moving = clamp((speed-1.5)/2,0,1);
+      const whip = moving*(clamp(hand.accel*.03,0,2) + clamp(Math.abs(turnRate)*.45,0,1.5));
+      const lever = .9+.15*clamp(reach/Math.max(.1,hand.reach),0,1);
+      const power = Math.min(14,speed*lever+whip);
+      hand.peak = Math.max(power,(hand.peak||0)*Math.exp(-dt*6));
       if (out.arms[name]) out.arms[name].speed=hand.peak;
       const planar = Math.hypot(now.x-from.x,now.y-from.y);
       const jumping = !jumpArmed || Math.abs(vel)>1;
@@ -245,7 +260,7 @@ export function createMotion() {
         const grip = out.arms[name]?.grip;
         const wrist = grip ? grip[0]/Math.hypot(...grip) : 0;
         const aim=clamp(.58*dx+.14*wrist-.4*out.yaw-.13*out.hipTurn-.08*out.headTurn,-1,1);
-        out.swings.push({hand:name,speed,power:clamp((speed-2.8)/5,0,1),aim,up,drive,
+        out.swings.push({hand:name,speed:hand.peak,power:clamp((hand.peak-2.8)/5,0,1),aim,up,drive,
           overhead:Math.min(from.y,now.y)<-.2,backhand:now.x*(name==='left'?-1:1)<-.25});
       } else if (!hand.armed && (speed < 1.5 || t - hand.firedAt > 0.35)) {
         hand.armed = true;

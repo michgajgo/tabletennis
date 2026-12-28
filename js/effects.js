@@ -66,7 +66,75 @@ export function createEffects(scene, flashEl) {
   let flashLevel = 0;
   let flashSpeed = 4;
 
+  // A smashed-in pit: black hole, cracked rim, long fissures and heaved slabs.
+  const pit = new THREE.Group();
+  pit.visible = false;
+  scene.add(pit);
+  let pitAge = 0;
+  const flat = (color) => new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -2 });
+  function jagged(radius, color, y) {
+    const shape = new THREE.Shape();
+    for (let i = 0; i < 26; i++) {
+      const a = i / 26 * Math.PI * 2, r = radius * (i % 2 ? rand(.74, .92) : rand(.96, 1.18));
+      shape[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r);
+    }
+    const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), flat(color));
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = y;
+    pit.add(mesh);
+  }
+  function clearPit() {
+    for (const child of pit.children) {
+      if (child.geometry !== box) child.geometry.dispose();
+      if (child.userData.own !== false) child.material.dispose();
+    }
+    pit.clear();
+    pit.visible = false;
+  }
+  function crater(pos) {
+    clearPit();
+    jagged(3.5, 0x1d3f5c, .03);
+    jagged(2.75, 0x12202c, .04);
+    jagged(1.9, 0x05080b, .05);
+    for (let i = 0; i < 11; i++) {
+      let a = i / 11 * Math.PI * 2 + rand(-.2, .2), x = Math.cos(a) * 2.6, z = Math.sin(a) * 2.6;
+      let width = rand(.2, .34);
+      for (let k = 0; k < 4; k++) {
+        a += rand(-.55, .55);
+        const length = rand(.6, 1.35), nx = x + Math.cos(a) * length, nz = z + Math.sin(a) * length;
+        const sx = -Math.sin(a) * width, sz = Math.cos(a) * width;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(
+          [x + sx, .06, z + sz, x - sx, .06, z - sz, nx, .06, nz], 3));
+        pit.add(new THREE.Mesh(geo, flat(0x070b10)));
+        x = nx; z = nz; width *= .68;
+      }
+    }
+    for (let i = 0; i < 22; i++) {
+      const a = i / 22 * Math.PI * 2 + rand(-.1, .1), r = rand(2.5, 3.3);
+      const slab = new THREE.Mesh(box, material([0x286fab, 0x1f5688, 0x39566a][i % 3], false));
+      slab.userData.own = false;
+      slab.scale.set(rand(.5, 1.1), rand(.2, .34), rand(.35, .8));
+      slab.position.set(Math.cos(a) * r, rand(.12, .34), Math.sin(a) * r);
+      slab.rotation.set(rand(-.2, .2), -a, rand(.25, .75));
+      slab.castShadow = true;
+      pit.add(slab);
+    }
+    pit.position.set(pos.x, 0, pos.z);
+    pit.scale.setScalar(.2);
+    pit.visible = true;
+    pitAge = 0;
+    for (let i = 0; i < 30; i++) {
+      const a = rand(0, Math.PI * 2), s = rand(2, 9), d = rand(.25, .75);
+      emit(debris.take(), pos, [0x286fab, 0x39566a, 0x12202c][i % 3], [d, d * .6, d],
+        [Math.cos(a) * s, rand(9, 21), Math.sin(a) * s], rand(1.3, 2.3), false);
+    }
+  }
+
   return {
+    crater,
+    clearPit,
     flash(color, level, speed = 4) {
       flashEl.style.background = color;
       flashLevel = level;
@@ -121,6 +189,10 @@ export function createEffects(scene, flashEl) {
     },
     // dt는 게임 속도(슬로모션 반영), realDt는 실제 시간
     update(dt, realDt, camera) {
+      if (pit.visible && pitAge < .16) {
+        pitAge += dt;
+        pit.scale.setScalar(.2 + .8 * Math.min(1, pitAge / .16));
+      }
       if (shockLife>0) {
         shockLife = Math.max(0,shockLife-dt);
         shock.scale.setScalar(1+(.52-shockLife)*20);
