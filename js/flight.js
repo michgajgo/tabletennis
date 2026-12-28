@@ -1,5 +1,6 @@
 import {Vector3,MathUtils} from '../vendor/three.module.min.js';
 const {clamp} = MathUtils;
+import {impactResponse,surfaceResponse} from './impact.js?v=6';
 export const FLOOR = .9;
 
 // Exact constant-acceleration segments. The lateral acceleration models sidespin.
@@ -23,17 +24,20 @@ export function at(flight,t,position,velocity) {
 }
 
 // dir = +1 towards the near baseline, -1 towards the far baseline.
-export function flight(from,dir,speed,vx,loft,spin,smash,depth) {
-  // Compress the same lob into a shorter flight for the arcade smash.
-  const gravity = smash ? 41*(speed/29)**2 : 26;
+export function flight(from,dir,speed,vx,loft,spin,smash,depth,arc=smash?2.75:3.65,roll=0) {
   const travel = Math.max(.18,(depth-dir*from.z)/speed);
+  // Set the midpoint rise independently of pace, so a softer shot on the
+  // longer court doesn't bounce above both players' reach.
+  const gravity = 8*arc/(travel*travel);
   const vy = (FLOOR-from.y)/travel + gravity*travel*.5 + loft;
   const impactSpeed = Math.sqrt(vy*vy+2*gravity*Math.max(0,from.y-FLOOR));
   const time = Math.max(.01,(vy+impactSpeed)/gravity);
   const first = segment(from.clone(),new Vector3(vx,vy,dir*speed),gravity,spin,time);
-  const rebound = new Vector3((vx+time*spin)*.82,impactSpeed*(smash?.44:.56),dir*speed*.82);
+  const surface = surfaceResponse(speed,impactSpeed,roll);
+  const rebound = new Vector3((vx+time*spin)*surface.friction,
+    impactSpeed*surface.restitution*(smash?.8:1),dir*speed*surface.friction);
   const second = segment(first.to,rebound,gravity,spin*.5,2*rebound.y/gravity);
-  return {segments:[first,second],total:time+second.time,bounced:0,dir};
+  return {segments:[first,second],total:time+second.time,bounced:0,dir,surface};
 }
 
 // Normal restitution in the moving racket's frame, with attenuated tangential
@@ -54,23 +58,31 @@ export function strike(from,incident,bat,batSpeed,hit,dir,smash,control={}) {
   const swing = batSpeed.clone().clampLength(0,19);
   const relative = incident.clone().sub(swing);
   const approach = Math.max(0,-relative.dot(normal));
-  const reflected = incident.clone().addScaledVector(normal,1.78*approach);
+  // Off-centre contact loses pace to table rotation and racket-string give.
+  const response = impactResponse(hit.tableOffset??0,offset.length()/.36);
+  const reflected = incident.clone().addScaledVector(normal,response.impulse*approach);
   const drive = clamp(swing.z*dir,0,16);
   const {kind,aim,assist=.77} = control;
   const top = kind==='톱스핀', slice = kind==='슬라이스', lob = kind==='로브';
-  const speed = (smash ? 38 : lob?14 : slice?16 : top?21 : kind==='스트라이크'?28 : dir>0 ? 14.5 : 17.5) + drive*.37;
+  const strength = clamp(((control.armSpeed??5)-2.8)/9,0,1);
+  const speed = response.pace*(dir>0 ? (control.pace??16)+drive*.11 :
+    (smash?30:lob?13:slice?15:top?18:kind==='스트라이크'?21:16) +
+    strength*(lob?5:smash?14:11) + drive*.17 + swing.length()*.07);
   const vx = .33*reflected.x + .17*swing.x + offset.x*2;
   const loft = clamp(.06*reflected.y+.09*swing.y+normal.y*1.3+offset.y,-2.1,2.1);
   const spin = clamp((swing.x*.12+offset.x*3)*dir,-2.6,2.6);
-  const depth = control.depth ?? (smash?8.6:lob?10:slice?5.8:top?8.2:kind==='스트라이크'?9:6.2);
-  const path = flight(from,dir,speed,vx,loft*(aim==null?1:.48),spin,smash,depth);
+  const depth = control.depth ?? (smash?10.4:lob?11.7:slice?7.1:top?9.6:kind==='스트라이크'?10.6:7.5);
+  const arc = lob?5.2:slice?3.35:top?3.8:smash?2.75:3.6;
+  const path = flight(from,dir,speed,vx,loft*(aim==null?.73:.48),spin,smash,depth,arc,
+    top?.5:slice?-.6:0);
+  path.twist = response.twist*Math.sign(offset.x*dir);
   const [first,second] = path.segments;
   // Blend the unassisted impact with a landing target, preserving continuous
   // velocity at the bounce except for surface friction and spin transfer.
   if (Number.isFinite(aim)) {
     first.v.x += (aim-first.to.x)*assist/first.time;
     first.to.x = from.x+first.time*(first.v.x+.5*spin*first.time);
-    const friction = slice?.65:top?.95:.82;
+    const {friction} = path.surface;
     second.v.x = (first.v.x+spin*first.time)*friction;
     second.v.z = first.v.z*friction;
     second.v.y *= slice?.76:top?1.15:1;

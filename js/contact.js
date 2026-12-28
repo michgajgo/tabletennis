@@ -53,7 +53,12 @@ export function contact(bat, spin) {
         tri.c.fromBufferAttribute(position,index.getX(i+2)).applyMatrix4(relative);
         if (!box.intersectsTriangle(tri)) continue;
         const p = contactPoint(box);
-        if (p) return p.clone().applyMatrix4(spin.matrixWorld);
+        if (p) {
+          const hit = p.clone().applyMatrix4(spin.matrixWorld);
+          // Dimensionless distance from the table's centre, in its rotating frame.
+          hit.tableOffset = Math.min(1, Math.hypot(p.x/1.75,p.z/1.05)*.8);
+          return hit;
+        }
       }
     }
   }

@@ -207,19 +207,27 @@ export function createMotion() {
       const tip = wrSeen ? wr : elSeen ? el : null;
       if (!tip) {
         hand.hist = [];
+        hand.peak = 0;
         continue;
       }
       const tipIndex = wrSeen ? w : e;
       const gain = wrSeen ? 1 : 1.5;
       const z = W[tipIndex] && W[s] ? ((W[tipIndex].z - W[s].z) / 0.38) * 0.45 : 0;
       const now = { t, x: ((X(tip) - X(sh)) / scale) * gain, y: ((tip.y - sh.y) / scale) * gain, z: z * gain, wrist: wrSeen };
-      if (hand.hist.length && (hand.hist.at(-1).wrist !== wrSeen || t-hand.hist.at(-1).t>.24)) hand.hist = [];
+      if (hand.hist.length && (hand.hist.at(-1).wrist !== wrSeen || t-hand.hist.at(-1).t>.24)) {
+        hand.hist = [];
+        hand.peak = 0;
+      }
       hand.hist.push(now);
       while (hand.hist.length > 2 && t - hand.hist[1].t >= 0.11) hand.hist.shift();
       if (hand.hist.length < 2) continue;
       const from = hand.hist[0];
       const dist = Math.hypot(now.x - from.x, now.y - from.y, now.z - from.z);
       const speed = dist / Math.max(1 / 60, t - from.t);
+      // Shoulder widths per second. Keep the peak briefly, since the racket often
+      // contacts the tabletop just after the wrist starts slowing down.
+      hand.peak = Math.max(Math.min(speed,14),(hand.peak||0)*Math.exp(-dt*6));
+      if (out.arms[name]) out.arms[name].speed=hand.peak;
       const planar = Math.hypot(now.x-from.x,now.y-from.y);
       const jumping = !jumpArmed || Math.abs(vel)>1;
       const forward = from.z-now.z;
@@ -230,7 +238,7 @@ export function createMotion() {
         const grip = out.arms[name]?.grip;
         const wrist = grip ? grip[0]/Math.hypot(...grip) : 0;
         const aim=clamp(.58*dx+.14*wrist-.4*out.yaw-.13*out.hipTurn-.08*out.headTurn,-1,1);
-        out.swings.push({hand:name,power:clamp((speed-2.8)/5,0,1),aim,up,drive,
+        out.swings.push({hand:name,speed,power:clamp((speed-2.8)/5,0,1),aim,up,drive,
           overhead:Math.min(from.y,now.y)<-.2,backhand:now.x*(name==='left'?-1:1)<-.25});
       } else if (!hand.armed && (speed < 1.5 || t - hand.firedAt > 0.45)) {
         hand.armed = true;

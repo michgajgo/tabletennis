@@ -1,12 +1,13 @@
 // 코트, 캐릭터, 날아다니는 탁구대
 import * as THREE from '../vendor/three.module.min.js';
+import meshes from '../court/geometry.js';
 
 const lambert = (color, extra) => new THREE.MeshLambertMaterial({ color, ...extra });
 const box = new THREE.BoxGeometry(1, 1, 1);
 const sphere = new THREE.SphereGeometry(1, 16, 12);
 const DOWN = new THREE.Vector3(0, -1, 0);
-// World units per metre: preserve baseline depth while using tennis proportions.
-const m = 30.4 / 23.77;
+// The Blender model is metric. Use the same scale for the lines, limits and net.
+const m = 1.5;
 export const court = { singles:4.115*m, doubles:5.485*m, baseline:11.885*m,
   service:6.4*m, post:6.399*m, height:x=>m*(.914+.156*Math.min(1,(x/(6.399*m))**2)) };
 
@@ -19,56 +20,49 @@ function part(geo, material, sx, sy, sz, x = 0, y = 0, z = 0, shadow = true) {
 }
 
 export function buildCourt(scene) {
-  scene.background = new THREE.Color(0xcbcbee);
+  scene.background = new THREE.Color(0xbfdbea);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x4d7f70, 1.9));
   const sun = new THREE.DirectionalLight(0xffffff, 1.7);
   sun.position.set(-10, 26, 12);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
-  Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 24, bottom: -24, near: 4, far: 70 });
+  sun.shadow.mapSize.set(1536, 1536);
+  Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 29, bottom: -29, near: 4, far: 70 });
   sun.shadow.bias = -0.0008;
   scene.add(sun);
 
-  const flat = (w, l, material, x, y, z) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), material);
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(x, y, z);
-    m.receiveShadow = true;
-    scene.add(m);
-  };
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(70, 64), lambert(0x4f8b74));
-  ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = true;
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(105,64),lambert(0x477964));
+  ground.rotation.x = -Math.PI/2;
+  ground.position.y = -.04;
   scene.add(ground);
-  flat(18.3*m,36.6*m,lambert(0x225ec8),0,.018,0);
-  flat(court.doubles*2,court.baseline*2,lambert(0x1466ee),0,.022,0);
-
-  const white = lambert(0xffffff);
-  const W = .095;
-  const {singles,doubles,baseline,service,post:edge,height} = court;
-  for (const side of [-1,1]) flat(W,.1*m,white,0,.05,side*(baseline-.1*m));
-  for (const x of [-doubles,-singles,singles,doubles]) flat(W,2*baseline,white,x,.04,0);
-  for (const z of [-baseline,baseline]) flat(2*doubles+W,W,white,0,.045,z);
-  for (const z of [-service,service]) flat(2*singles,W,white,0,.045,z);
-  flat(W,2*service,white,0,.05,0);
-
-  const netMat = lambert(0x12233f, { transparent: true, opacity: 0.82 });
-  for (const tape of [false,true]) {
-    const geo = new THREE.BoxGeometry(edge*2,1,tape?.1:.05,32);
-    const p = geo.attributes.position;
-    for (let i=0;i<p.count;i++) {
-      const top = height(p.getX(i));
-      p.setY(i,p.getY(i)>0 ? top-(tape?0:.095) : tape?top-.095:.035);
-    }
+  const loader = new THREE.TextureLoader();
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(122,19),new THREE.MeshBasicMaterial({
+    map:loader.load(new URL('../court/Windbreak.webp',import.meta.url).href),alphaTest:.43,
+  }));
+  screen.material.map.colorSpace=THREE.SRGBColorSpace;
+  screen.position.set(0,8,-41);
+  scene.add(screen);
+  for (const [name, data] of Object.entries(meshes)) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(data.vertices,3));
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(data.uv,2));
+    geo.setIndex(data.indices);
     geo.computeVertexNormals();
-    scene.add(part(geo,tape?white:netMat,1,1,1));
+    const net = name==='Mesh' || name==='Fence';
+    const mat = lambert(data.color,{side:THREE.DoubleSide,transparent:net,depthWrite:!net});
+    if (data.map) {
+      const image = loader.load(new URL('../court/'+data.map,import.meta.url).href);
+      image.colorSpace=THREE.SRGBColorSpace;
+      image.wrapS=image.wrapT=THREE.RepeatWrapping;
+      image.anisotropy=8;
+      mat.map=image;
+    }
+    const mesh = new THREE.Mesh(geo,mat);
+    mesh.name=name;
+    mesh.scale.setScalar(m);
+    mesh.receiveShadow = name==='Acrylic' || name==='Line';
+    mesh.castShadow = name==='Tape' || name==='Hardware';
+    scene.add(mesh);
   }
-  const post = lambert(0x161b24);
-  for (const x of [-edge,edge]) scene.add(part(box,post,.18,1.5,.18,x,.75,0));
-
-  const wall = part(box, lambert(0x3a5c52), 34, 10, 0.8, 0, 5, -26);
-  wall.castShadow = false;
-  scene.add(wall);
 }
 
 function racket() {
