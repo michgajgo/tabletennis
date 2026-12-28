@@ -67,7 +67,7 @@ export function createMotion() {
         W[i] = {
           x: smooth(`wx${i}`, w.x, dt, 1.4, 6),
           y: smooth(`wy${i}`, w.y, dt, 1.4, 6),
-          z: smooth(`wz${i}`, w.z, dt, 0.8, 3),
+          z: smooth(`wz${i}`, w.z, dt, 1.4, 6),
         };
       }
     }
@@ -174,8 +174,15 @@ export function createMotion() {
       if (elSeen && W[s] && W[e]) {
         // 게임 좌표: x 거울, y 위쪽, z 음수가 앞(상대 쪽)
         const dir = (a,b) => [a.x-b.x,a.y-b.y,(b.z-a.z)*.88];
-        const upper = dir(W[s],W[e]);
-        const fore = wrSeen && W[w] ? dir(W[e],W[w]) : null;
+        // Take the on-screen angle from the picture, so the character's arm lines
+        // up with what the player sees; only the depth comes from the 3D estimate.
+        const seenDir = (i,j) => {
+          const d = dir(W[i],W[j]), x = X(P[j])-X(P[i]), y = P[i].y-P[j].y;
+          const flat = Math.hypot(x,y), size = Math.hypot(d[0],d[1]);
+          return flat<.02 ? d : [x/flat*size,y/flat*size,d[2]];
+        };
+        const upper = seenDir(s,e);
+        const fore = wrSeen && W[w] ? seenDir(e,w) : null;
         const tips = [w+2,w+4,w+6].filter(i=>P[i]?.v>.48 && W[i]);
         let grip = null;
         if (fore && tips.length>=2) {
@@ -231,7 +238,7 @@ export function createMotion() {
       const planar = Math.hypot(now.x-from.x,now.y-from.y);
       const jumping = !jumpArmed || Math.abs(vel)>1;
       const forward = from.z-now.z;
-      if (hand.armed && speed > 2.8 && dist > .33 && (!jumping || planar>.37 || forward>.35)) {
+      if (hand.armed && speed > 2.3 && dist > .27 && (!jumping || planar>.37 || forward>.35)) {
         hand.armed = false;
         hand.firedAt = t;
         const dx=(now.x-from.x)/dist, up=(from.y-now.y)/dist, drive=(from.z-now.z)/dist;
@@ -240,7 +247,7 @@ export function createMotion() {
         const aim=clamp(.58*dx+.14*wrist-.4*out.yaw-.13*out.hipTurn-.08*out.headTurn,-1,1);
         out.swings.push({hand:name,speed,power:clamp((speed-2.8)/5,0,1),aim,up,drive,
           overhead:Math.min(from.y,now.y)<-.2,backhand:now.x*(name==='left'?-1:1)<-.25});
-      } else if (!hand.armed && (speed < 1.5 || t - hand.firedAt > 0.45)) {
+      } else if (!hand.armed && (speed < 1.5 || t - hand.firedAt > 0.35)) {
         hand.armed = true;
       }
     }

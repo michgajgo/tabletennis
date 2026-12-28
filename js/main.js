@@ -1,9 +1,9 @@
 import { contact, clipsNet, floorClearance } from './contact.js?v=6';
-import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=6';
+import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=7';
 import * as THREE from '../vendor/three.module.min.js';
 import { buildCourt, buildCharacter, buildTable, court } from './world.js?v=5';
 import { createEffects } from './effects.js?v=4';
-import { createMotion } from './motion.js?v=5';
+import { createMotion } from './motion.js?v=7';
 import { startCamera, startPose } from './pose.js?v=4';
 import { sound, unlockAudio } from './audio.js';
 
@@ -18,6 +18,8 @@ const PLAYER_Z = 13.5;
 const OPP_Z = -14.6;
 const GRAVITY = 34;
 const WIN_SCORE = 7;
+// The camera reports a swing a moment after it starts, so keep it live briefly.
+const SWING_WINDOW = .55;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 let pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
@@ -106,6 +108,7 @@ function sendToPlayer(hit) {
       {aim,depth,assist:stretched?.79:.91,pace:16+pressure*4.2});
   }
   game.t = 0;
+  game.swungAt = null;
   game.phase = 'incoming';
   game.smash = false;
   game.spin = game.flight.segments[0].curve*1.4 + (game.flight.twist??0)*3;
@@ -124,6 +127,7 @@ function sampleBat(dt) {
 }
 
 function returnShot(hit) {
+  me.live = 0;
   const pos = table.group.position;
   const armSpeed = Math.max(me.stroke.speed??(2.8+me.power*9),tracked?.arms[me.swingHand]?.speed??0);
   const stroke = {...me.stroke,power:Math.max(me.power,clamp((armSpeed-2.8)/5,0,1))};
@@ -166,6 +170,8 @@ function returnShot(hit) {
 function swing(data) {
   if (!['serve','incoming','outgoing'].includes(game.phase)) return;
   me.swing = 1;
+  me.live = SWING_WINDOW;
+  if (game.phase==='incoming') game.swungAt = game.t;
   me.power = data.power;
   me.stroke = data;
   me.swingHand = data.hand;
@@ -181,12 +187,41 @@ function jump(power = 0.5) {
   chip('점프!', 'jump');
 }
 
-function point(winner) {
+// Tennis tie-break: seven points, two clear.
+const decided = () => Math.max(...game.score)>=WIN_SCORE && Math.abs(game.score[0]-game.score[1])>=2;
+
+let callTimer;
+function call(text) {
+  $('call').textContent = text;
+  $('call').hidden = false;
+  clearTimeout(callTimer);
+  callTimer = setTimeout(()=>{ $('call').hidden=true; },2000);
+}
+
+function missReason() {
+  if (game.swungAt==null) return '스윙이 안 잡혔어요';
+  const arrive = intercept(game.flight,me.z-1).time;
+  if (game.swungAt < arrive-SWING_WINDOW) return '너무 일찍 휘둘렀어요';
+  if (game.swungAt > arrive+.15) return '늦게 휘둘렀어요';
+  return '라켓이 닿지 않는 거리예요';
+}
+
+// Touching a line is in: the call is out only when the whole table lands outside it.
+const footprint = new THREE.Box3(), extent = V();
+function landsOut(landing) {
+  table.group.updateWorldMatrix(false,true);
+  footprint.setFromObject(table.spin).getSize(extent);
+  return Math.abs(landing.x)-extent.x/2>court.singles || Math.abs(landing.z)-extent.z/2>court.baseline;
+}
+
+function point(winner,reason) {
+  call(`${winner==='me'?'내 점수':'상대 점수'} · ${reason}`);
+  me.live = 0;
   const i = winner === 'me' ? 0 : 1;
   game.score[i]++;
   $('score').textContent = `${game.score[0]} : ${game.score[1]}`;
   game.phase = 'point';
-  game.timer = game.score[i]>=WIN_SCORE ? 2.5 : 2.05;
+  game.timer = decided() ? 2.5 : 2.05;
   const pos = table.group.position;
   const far=winner==='me';
   const actor=far?opponent:player;
@@ -267,18 +302,19 @@ function step(dt, realDt) {
     const clearance = floorClearance(table.spin);
     const nearFloor = 1-THREE.MathUtils.smoothstep(pos.y,FLOOR,FLOOR+1.9);
     pos.y = Math.max(clearance,pos.y+(clearance-FLOOR)*nearFloor);
-    if (clipsNet(table.spin,court)) point(faultWinner);
+    // A table that brushes the tape and carries on over stays in play.
+    if (clipsNet(table.spin,court) && pos.y<court.height(clamp(pos.x,-court.post,court.post))) point(faultWinner,'네트');
     else if (seg > path.bounced) {
       path.bounced = seg;
       const landing = path.segments[0].to;
-      if (landing.z*path.dir<=0 || Math.abs(landing.z)>court.baseline || Math.abs(landing.x)>court.singles) {
-        point(faultWinner);
-      } else sound.bounce();
-    } else if (game.t >= path.total) point(outgoing?'me':'opp');
+      if (landing.z*path.dir<=0) point(faultWinner,'네트를 못 넘었어요');
+      else if (landsOut(landing)) point(faultWinner,'아웃');
+      else sound.bounce();
+    } else if (game.t >= path.total) point(outgoing?'me':'opp',outgoing?'두 번 튀었어요':missReason());
   } else if (game.phase === 'point') {
     game.timer -= realDt;
     if (game.timer <= 0) {
-      if (Math.max(...game.score) >= WIN_SCORE) finish();
+      if (decided()) finish();
       else {
         resetKnock();
         game.phase = 'serve';
@@ -300,12 +336,18 @@ function step(dt, realDt) {
   if (keys.ArrowRight || keys.KeyD) me.targetX += 11 * realDt;
   me.targetX = clamp(me.targetX,-court.singles,court.singles);
   const oldX = me.x;
+  // Run to the incoming table by itself, leaving the arm to the player.
+  const steering = keys.ArrowLeft||keys.KeyA||keys.ArrowRight||keys.KeyD||touch?.moved;
+  if (game.phase==='incoming' && !steering) {
+    const dest = intercept(game.flight,me.z-1).x + (player.holding==='left'?1.05:-1.05);
+    me.targetX = clamp(dest,-court.singles,court.singles);
+  }
   if (keys.KeyI) me.targetZ -= 6*realDt;
   if (keys.KeyK) me.targetZ += 6*realDt;
   me.targetZ = clamp(me.targetZ,8.5,court.baseline+1);
   const oldZ = me.z;
   me.z += clamp((me.targetZ-me.z)*damp(12,realDt),-9*realDt,9*realDt);
-  me.x += (me.targetX - me.x) * damp(tracked ? 23 : 13, realDt);
+  me.x += clamp((me.targetX - me.x) * damp(13, realDt),-11*realDt,11*realDt);
   if (me.y > 0) {
     me.vy -= GRAVITY * dt;
     me.y += me.vy * dt;
@@ -323,8 +365,14 @@ function step(dt, realDt) {
 
   sampleBat(realDt);
   const pos = table.group.position;
-  if (game.phase === 'incoming' && me.swing > 0 && pos.z > 0) {
-    const hit = contact(player.bat, table.spin);
+  me.live = Math.max(0,(me.live||0)-realDt);
+  if (game.phase === 'incoming' && me.live > 0 && pos.z > 0) {
+    let hit = contact(player.bat, table.spin);
+    const ahead = pos.z-me.z;
+    if (!hit && ahead>-3.6 && ahead<2.4 && Math.abs(pos.x-me.x)<3.4 && pos.y<5.8) {
+      hit = pos.clone();
+      hit.assisted = true;
+    }
     if (hit) returnShot(hit);
   }
 
@@ -342,8 +390,8 @@ function step(dt, realDt) {
     }
   }
   // Stop and reverse with finite acceleration instead of snapping to the intercept.
-  const wanted = clamp((goal-opp.x)*8,-5.35,5.35);
-  opp.vx += clamp(wanted-opp.vx,-16*dt,16*dt);
+  const wanted = clamp((goal-opp.x)*8,-5.9,5.9);
+  opp.vx += clamp(wanted-opp.vx,-19*dt,19*dt);
   opp.x += opp.vx*dt;
   if (!chasing || opp.reaction<=0) opp.z+=clamp((chasing?opp.targetZ:OPP_Z)-opp.z,-4.2*dt,4.2*dt);
   opp.swing = Math.max(0,opp.swing-dt/.32);
@@ -494,7 +542,7 @@ function frame(now) {
   const elapsed = (now - last) / 1000;
   last = now;
   const realDt = clamp(elapsed, 0.0001, 0.05);
-  if (!manual && ready && (now-trackedAt>650 || lostFrames>=3 || document.hidden)) waitForPose('인식이 끊겨 잠시 멈췄어요');
+  if (!manual && ready && (now-trackedAt>650 || lostFrames>=12 || document.hidden)) waitForPose('인식이 끊겨 잠시 멈췄어요');
   const paused = !manual && !ready && !['menu','point','over'].includes(game.phase);
   let dt = realDt;
   if (fx.hitStop > 0) {
@@ -580,6 +628,7 @@ function waitForPose(text) {
   samples=0;
   tracked=null;
   me.swing=0;
+  me.live=0;
   $('waiting').hidden=['over','point'].includes(game.phase);
   $('waiting').dataset.ready='false';
   $('guide').textContent=text;

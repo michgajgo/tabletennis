@@ -54,7 +54,7 @@ export function technique(stroke,airborne,speed) {
 export function strike(from,incident,bat,batSpeed,hit,dir,smash,control={}) {
   const normal = new Vector3(0,0,-1).transformDirection(bat.matrixWorld);
   const center = bat.children[2].getWorldPosition(new Vector3());
-  const offset = hit.clone().sub(center);
+  const offset = hit.assisted ? new Vector3() : hit.clone().sub(center);
   const swing = batSpeed.clone().clampLength(0,19);
   const relative = incident.clone().sub(swing);
   const approach = Math.max(0,-relative.dot(normal));

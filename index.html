@@ -8,13 +8,14 @@
   <meta property="og:title" content="탁자 테니스" />
   <meta property="og:description" content="카메라 앞에서 팔을 휘두르고 점프해서 날아오는 탁구대를 받아치는 게임" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231466ee'/%3E%3Cpath d='M8 24h48v10H8zM14 34h5v18h-5zM45 34h5v18h-5zM30 14h4v10h-4z' fill='%23fff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=4" />
+  <link rel="stylesheet" href="style.css?v=7" />
   <link rel="modulepreload" href="vendor/three.module.min.js" />
 </head>
 <body>
   <div id="stage"></div>
   <div id="flash"></div>
   <div id="score">0 : 0</div>
+  <div id="call" role="status" hidden></div>
   <div id="waiting">
     <p id="guide" role="status">카메라 연결 중</p>
     <button id="manual" type="button" hidden>터치·키보드로 시작</button>
@@ -34,6 +35,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/main.js?v=6"></script>
+  <script type="module" src="js/main.js?v=7"></script>
 </body>
 </html>
