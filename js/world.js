@@ -132,6 +132,7 @@ export function buildCharacter(shirtColor) {
 
   const qa = new THREE.Quaternion();
   const qb = new THREE.Quaternion();
+  const wrist = new THREE.Euler(0,0,0,'YXZ');
   const vA = new THREE.Vector3();
   return {
     root,
@@ -154,6 +155,11 @@ export function buildCharacter(shirtColor) {
       a.shoulder.quaternion.copy(qa);
       qb.setFromUnitVectors(DOWN, a.fore);
       a.elbow.quaternion.copy(qa.invert().multiply(qb));
+      if (this.holding === name) {
+        // Keep strings presented to the court as the forearm turns through the stroke.
+        wrist.set(a.fore.y*.24,-a.fore.x*.26,Math.atan2(a.fore.x + a.side*.12,-a.fore.y+.17),'YXZ');
+        bat.quaternion.setFromEuler(wrist).premultiply(qb.invert());
+      }
     },
   };
 }

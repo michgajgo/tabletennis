@@ -26,7 +26,13 @@ export function createEffects(scene, flashEl) {
     return { items, take: () => items[next++ % items.length] };
   }
   const sparks = pool(70);
-  const debris = pool(70);
+  const debris = pool(92);
+  const shock = new THREE.Mesh(new THREE.RingGeometry(.82,1,48),
+    new THREE.MeshBasicMaterial({color:0xfff2cb,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
+  shock.rotation.x = -Math.PI/2;
+  shock.visible = false;
+  scene.add(shock);
+  let shockLife = 0;
 
   function emit(p, pos, color, size, vel, life, basic) {
     p.mesh.material = material(color, basic);
@@ -40,9 +46,9 @@ export function createEffects(scene, flashEl) {
     p.mesh.visible = true;
   }
 
-  const rings = [0xffffff, 0xff8fd0].map((color) => {
+  const rings = [0xffffff, 0xffdfed].map((color) => {
     const mesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.75, 1, 32),
+      new THREE.RingGeometry(0.94, 1, 32),
       new THREE.MeshBasicMaterial({ color, transparent: true, side: THREE.DoubleSide, depthWrite: false }),
     );
     mesh.visible = false;
@@ -75,8 +81,20 @@ export function createEffects(scene, flashEl) {
         const d = rand(0.08, smash ? 0.26 : 0.17);
         emit(sparks.take(), pos, color, [d, d, d], [Math.cos(a) * s, Math.sin(a) * s * 0.8 + 2, rand(-6, 6)], rand(0.25, 0.55), true);
       }
-      ring(rings[0], pos, camera, 0.26, smash ? 4.5 : 2.6);
-      if (smash) ring(rings[1], pos, camera, 0.4, 7);
+      ring(rings[0], pos, camera, .17, smash ? 3.3 : 1.8);
+      if (smash) ring(rings[1], pos, camera, .24, 4.8);
+    },
+    blast(pos) {
+      shock.position.copy(pos);
+      shock.visible = true;
+      shockLife = .52;
+      for (let i=0;i<36;i++) {
+        const angle = i*2.4;
+        const speed = rand(5,18);
+        const d = rand(.25,1.05);
+        emit(debris.take(), pos, [0xff8c31,0xffdc58,0xfff9de,0x435065][i%4],
+          [d,d*.75,d], [Math.cos(angle)*speed,rand(3,15),Math.sin(angle)*speed],rand(.4,1.05),true);
+      }
     },
     // 탁구대가 조각조각 부서진다
     shatter(pos, forwardZ) {
@@ -103,6 +121,12 @@ export function createEffects(scene, flashEl) {
     },
     // dt는 게임 속도(슬로모션 반영), realDt는 실제 시간
     update(dt, realDt, camera) {
+      if (shockLife>0) {
+        shockLife = Math.max(0,shockLife-dt);
+        shock.scale.setScalar(1+(.52-shockLife)*20);
+        shock.material.opacity = shockLife/.52;
+        shock.visible = shockLife>0;
+      }
       for (const list of [sparks.items, debris.items]) {
         const heavy = list === debris.items;
         for (const p of list) {
