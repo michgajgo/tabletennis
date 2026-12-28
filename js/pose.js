@@ -54,18 +54,23 @@ export async function startPose(video, onResult) {
 
   let busy = false;
   let lastVideoTime = -1;
+  let latestTime = video.currentTime;
   let lastStamp = 0;
 
   if (worker) {
     worker.onmessage = ({ data }) => {
       busy = false;
-      if (data.type === 'result') onResult(data.lm, data.world, data.t);
+      if (data.type === 'result') {
+        onResult(data.lm, data.world, data.t);
+        // Process the newest frame immediately if it arrived during inference.
+        send();
+      }
     };
   }
 
   async function send() {
-    if (busy || video.readyState < 2 || video.currentTime === lastVideoTime) return;
-    lastVideoTime = video.currentTime;
+    if (busy || document.hidden || video.readyState < 2 || latestTime === lastVideoTime) return;
+    lastVideoTime = latestTime;
     const t = Math.max(lastStamp + 1, performance.now());
     lastStamp = t;
     busy = true;
@@ -83,9 +88,11 @@ export async function startPose(video, onResult) {
     }
   }
 
-  const loop = () => {
-    send();
-    requestAnimationFrame(loop);
+  const next = video.requestVideoFrameCallback?.bind(video) ?? requestAnimationFrame;
+  const loop = (_,meta) => {
+    latestTime = meta?.mediaTime ?? video.currentTime;
+    next(loop);
+    if (!document.hidden) send();
   };
   loop();
 }

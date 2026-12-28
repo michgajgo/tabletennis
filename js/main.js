@@ -1,6 +1,7 @@
-import { contact } from './contact.js';
+import { contact, clipsNet, floorClearance } from './contact.js';
+import { flight, strike, at, intercept, FLOOR } from './flight.js';
 import * as THREE from '../vendor/three.module.min.js';
-import { buildCourt, buildCharacter, buildTable } from './world.js';
+import { buildCourt, buildCharacter, buildTable, court } from './world.js';
 import { createEffects } from './effects.js';
 import { createMotion } from './motion.js';
 import { startCamera, startPose } from './pose.js';
@@ -15,7 +16,6 @@ const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
 const PLAYER_Z = 11.5;
 const OPP_Z = -12.5;
-const FLOOR = 0.9;
 const GRAVITY = 34;
 const WIN_SCORE = 7;
 
@@ -58,6 +58,7 @@ const trail = [];
 
 const effects = createEffects(scene, $('flash'));
 
+const keys = {};
 const game = {
   phase: 'menu', // menu, serve, incoming, outgoing, point, over
   score: [0, 0],
@@ -69,64 +70,35 @@ const game = {
   spin: 0,
 };
 const me = { x: 0, targetX: 0, y: 0, vy: 0, swing: 0, swingHand: 'right' };
-const opp = { x: 0, swing: 0, knock: 0 };
+const opp = { x: 0, vx: 0, swing: 0, knock: 0 };
 const fx = { hitStop: 0, slow: 0, slowRate: 1, shake: 0, punch: 0, closeUp: 0 };
 let tracked = null; // 최근 카메라 인식 결과
 let trackedAt = 0;
 let cameraOn = false;
 
-// ── 비행 경로: 포물선 구간을 이어 붙인다 ──
-function makeFlight(segments) {
-  return { segments, total: segments.reduce((s, x) => s + x.time, 0), bounced: 0 };
-}
-function flightAt(flight, t, out) {
-  let rest = t;
-  for (let i = 0; i < flight.segments.length; i++) {
-    const s = flight.segments[i];
-    if (rest <= s.time || i === flight.segments.length - 1) {
-      const u = rest / s.time;
-      out.lerpVectors(s.from, s.to, u);
-      out.y += 4 * s.arc * u * (1 - u);
-      out.y = Math.max(FLOOR, out.y);
-      return i;
-    }
-    rest -= s.time;
-  }
-  return 0;
-}
-
+const incident = V(), oppSpeed = V(), oppLast = V(), oppCenter = V();
 function serve() {
-  const from = V(opp.x, 3, OPP_Z + 1.4);
-  opp.swing = 1;
-  sendToPlayer(from);
   game.rally = 0;
+  opp.swing = 1;
+  const from = V(opp.x,2.6,OPP_Z+1.4);
+  const aim = rand(-3.7,3.7)*.75 + me.x*.25;
+  game.flight = flight(from,1,14,(aim-from.x)/1.6,0,0,false,5.25);
+  table.group.position.copy(from);
   table.group.visible = true;
+  sendToPlayer();
 }
 
-function sendToPlayer(from, hit = null) {
-  let x = rand(-3.6, 3.6) * .75 + me.x * .25;
-  if (hit) {
-    const normal = V(0,0,-1).transformDirection(opponent.bat.matrixWorld);
-    const center = opponent.bat.children[2].getWorldPosition(V());
-    x = from.x*.4 + normal.x*14 + (hit.x-center.x)*3 - me.x*.36;
-  }
-  x = clamp(x,-4.2,4.2);
-  const strike = V(x, 2.5, PLAYER_Z - 1.2);
-  const bounce = V(lerp(from.x, x, 0.6), FLOOR, 3.6);
-  const speed = Math.max(0.78, 1 - game.rally * 0.035);
-  game.flight = makeFlight([
-    { from: from.clone(), to: bounce, time: 1.0 * speed, arc: 3.4 },
-    { from: bounce, to: strike, time: 0.72 * speed, arc: 1.3 },
-  ]);
+function sendToPlayer(hit) {
+  if (hit) game.flight = strike(table.group.position,incident,opponent.bat,oppSpeed,hit,1,false);
   game.t = 0;
   game.phase = 'incoming';
   game.smash = false;
-  game.spin = 0;
+  game.spin = game.flight.segments[0].curve*1.4;
   sound.hit();
 }
 
 // Racket velocity is sampled after arm, torso and wrist transforms, not from key strength.
-const batCenter = V(), lastCenter = V(), velocity = V(0,0,0), face = V();
+const batCenter = V(), lastCenter = V(), velocity = V(0,0,0);
 let sampledHand = null;
 function sampleBat(dt) {
   player.bat.children[2].getWorldPosition(batCenter);
@@ -138,36 +110,18 @@ function sampleBat(dt) {
 
 function returnShot(hit) {
   const pos = table.group.position;
-  const from = pos.clone();
-  face.set(0,0,-1).transformDirection(player.bat.matrixWorld);
-  const incoming = game.flight.segments.at(-1);
-  const incomingX = (incoming.to.x-incoming.from.x)/incoming.time;
-  const offset = hit.x-batCenter.x;
-  const drive = clamp(-velocity.z,0,17);
-  const smash = me.y > .35 || (velocity.length() > 12 && me.power > .7);
-  // Resolve horizontal deflection from face angle, tangential stroke and off-center contact.
-  const speed = (smash ? 31 : 18) + drive*.48;
-  const vx = incomingX*.32 + speed*face.x + clamp(velocity.x,-16,16)*.14 + offset*1.45;
-  const gravity = smash ? 49 : 30;
-  const travel = (from.z + (smash ? 9 : 6.7))/speed;
-  const vy = (FLOOR-from.y)/travel + gravity*travel/2 + face.y*2.4 + clamp(velocity.y,-14,14)*.105;
-  const time = (vy+Math.sqrt(vy*vy+2*gravity*Math.max(0,from.y-FLOOR)))/gravity;
-  const bounce = V(from.x+vx*time,FLOOR,from.z-speed*time);
-  const up = (gravity*time-vy)*(smash ? .44 : .55);
-  const hang = 2*up/gravity;
-  const end = V(bounce.x+vx*hang*.81,FLOOR,bounce.z-speed*hang*.81);
-  game.flight = makeFlight([
-    {from,to:bounce,time,arc:gravity*time*time/8},
-    {from:bounce,to:end,time:hang,arc:gravity*hang*hang/8,dive:true},
-  ]);
+  const smash = me.y>.35 || (velocity.length()>8 && me.power>.7);
+  game.flight = strike(pos,incident,player.bat,velocity,hit,-1,smash);
   game.t = 0;
   game.phase = 'outgoing';
   game.smash = smash;
-  game.spin = velocity.y*.34 + offset*5;
+  game.spin = velocity.y*.34 + game.flight.segments[0].curve;
   game.rally++;
-  opp.reaction = .21;
+  opp.reaction = .24;
   opp.committed = false;
-  opp.aim = from.x + vx*(from.z+10.8)/speed;
+  const crossing = intercept(game.flight,OPP_Z+1.1);
+  opp.aim = crossing.x;
+  opp.arrival = crossing.time;
   effects.hit(hit, camera, smash);
   fx.hitStop = smash ? .095 : .045;
   fx.shake = smash ? .68 : .22;
@@ -195,7 +149,7 @@ function swing(data) {
 
 function jump(power = 0.5) {
   if (game.phase === 'menu' || me.y > 0.01) return;
-  me.vy = 13 + power * 3.5;
+  me.vy = 8 + power * 3.5;
   me.y = 0.02;
   sound.jump();
   chip('점프!', 'jump');
@@ -205,10 +159,11 @@ function point(winner) {
   const i = winner === 'me' ? 0 : 1;
   game.score[i]++;
   $('score').textContent = `${game.score[0]} : ${game.score[1]}`;
+  game.phaseBeforePoint = game.phase;
   game.phase = 'point';
   game.timer = 2.1;
   const pos = table.group.position;
-  if (winner === 'me') {
+  if (winner === 'me' && game.phaseBeforePoint==='outgoing') {
     effects.shatter(pos, -1);
     effects.flash('#fff1d5', .81, 6);
     table.group.visible = false;
@@ -228,9 +183,9 @@ function point(winner) {
     effects.shatter(pos, 0.3);
     table.group.visible = false;
     fx.shake = 0.45;
-    effects.flash('#ff5a5a', 0.3, 3);
+    effects.flash(winner==='me'?'#ffffff':'#ff5a5a',.3,3);
     sound.crash();
-    sound.lose();
+    if (winner==='me') sound.point(); else sound.lose();
   }
 }
 
@@ -255,48 +210,34 @@ function restart() {
 }
 
 // ── 게임 진행 ──
-const prevPos = V(0, 0, 0);
 function step(dt, realDt) {
   if (game.phase === 'serve') {
     game.timer -= dt;
     if (game.timer <= 0) serve();
   } else if (game.phase === 'incoming' || game.phase === 'outgoing') {
-    // 내 차례 직전에는 살짝 느리게 해서 카메라 지연을 덜어 준다
-    const near = game.phase === 'incoming' && Math.abs(game.flight.total - game.t) < 0.4;
-    game.t += dt * (near ? 0.68 : 1);
-    prevPos.copy(table.group.position);
-    const seg = flightAt(game.flight, game.t, table.group.position);
-    if (seg > game.flight.bounced) {
-      game.flight.bounced = seg;
-      sound.bounce();
-    }
+    const pos = table.group.position;
+    const path = game.flight;
+    const outgoing = path.dir < 0;
+    const faultWinner = outgoing ? 'opp' : 'me';
+    game.t += dt;
+    const seg = at(path,game.t,pos,incident);
     const s = table.spin.rotation;
     const spin = game.smash ? 17 : 3.4;
-    s.x += dt * spin * (game.phase === 'incoming' ? 0.7 : -1);
+    s.x += dt * spin * path.dir;
     s.z += dt * (spin * .28 + game.spin);
     s.y += dt * 1.3;
-
-    const pos = table.group.position;
-    const segment = game.flight.segments[seg];
-    if (segment.dive) {
-      // Pitch into the last impact, once the board has passed the receiver.
-      const left = game.flight.total-game.t;
-      if (left < .18 && pos.z < OPP_Z) {
-        s.x += dt*8;
-        pos.y = FLOOR+(pos.y-FLOOR)*(1+Math.max(0,1-left/.18)*.75);
-      }
-    }
-    if (game.phase === 'outgoing') {
-      if (prevPos.z > 0 && pos.z <= 0 && pos.y < 1.45) {
-        point('opp'); // net
-      } else if (seg === 1 && (game.flight.segments[0].to.z >= 0 ||
-          game.flight.segments[0].to.z < -15.2 || Math.abs(game.flight.segments[0].to.x)>5.8)) {
-        point('opp'); // first bounce out
-      } else if (game.t >= game.flight.total) {
-        pos.copy(game.flight.segments[1].to);
-        point('me'); // missed: second ground impact
-      }
-    } else if (game.t > game.flight.total + .36) point('opp');
+    if (seg && path.total-game.t<.19) s.x += dt*path.dir*9;
+    const clearance = floorClearance(table.spin);
+    const nearFloor = 1-THREE.MathUtils.smoothstep(pos.y,FLOOR,FLOOR+1.9);
+    pos.y = Math.max(clearance,pos.y+(clearance-FLOOR)*nearFloor);
+    if (clipsNet(table.spin,court)) point(faultWinner);
+    else if (seg > path.bounced) {
+      path.bounced = seg;
+      const landing = path.segments[0].to;
+      if (landing.z*path.dir<=0 || Math.abs(landing.z)>court.baseline || Math.abs(landing.x)>court.singles) {
+        point(faultWinner);
+      } else sound.bounce();
+    } else if (game.t >= path.total) point(outgoing?'me':'opp');
   } else if (game.phase === 'point') {
     game.timer -= realDt;
     if (game.timer <= 0) {
@@ -320,7 +261,7 @@ function step(dt, realDt) {
   if (keys.ArrowRight || keys.KeyD) me.targetX += 11 * realDt;
   me.targetX = clamp(me.targetX, -5.2, 5.2);
   const oldX = me.x;
-  me.x += (me.targetX - me.x) * damp(13, realDt);
+  me.x += (me.targetX - me.x) * damp(tracked ? 23 : 13, realDt);
   if (me.y > 0) {
     me.vy -= GRAVITY * dt;
     me.y += me.vy * dt;
@@ -332,7 +273,7 @@ function step(dt, realDt) {
   me.swing = Math.max(0, me.swing - realDt / 0.38);
   const speedX = (me.x - oldX) / Math.max(realDt, 0.001);
   player.root.position.set(me.x, me.y, PLAYER_Z);
-  player.body.rotation.z = lerp(player.body.rotation.z, clamp(-speedX * 0.03, -0.3, 0.3), damp(12, realDt));
+  player.body.rotation.z = lerp(player.body.rotation.z, tracked ? 0 : clamp(-speedX * 0.03, -0.3, 0.3), damp(12, realDt));
   animateLegs(player, speedX, me.y);
   animateArms(realDt);
 
@@ -349,14 +290,18 @@ function step(dt, realDt) {
   let goal = Math.sin(performance.now()*.0011)*1.2;
   if (chasing) {
     opp.reaction -= dt;
-    goal = opp.reaction > 0 ? opp.x : clamp(opp.aim+1.55,-5.6,5.6);
-    if (!opp.committed && opp.reaction <= 0 && pos.z < -6.4) {
+    goal = opp.reaction > 0 ? opp.x : clamp(opp.aim+1.02,-5.6,5.6);
+    if (!opp.committed && opp.reaction <= 0 && opp.arrival-game.t < .17) {
       opp.swing = 1;
       opp.committed = true;
+      opp.reach = clamp((opp.x-opp.aim-.55)*1.1,-.9,.9);
     }
   }
-  opp.x += clamp(goal-opp.x,-4.7*dt,4.7*dt);
-  opp.swing = Math.max(0,opp.swing-dt/.48);
+  // Stop and reverse with finite acceleration instead of snapping to the intercept.
+  const wanted = clamp((goal-opp.x)*8,-4.2,4.2);
+  opp.vx += clamp(wanted-opp.vx,-13*dt,13*dt);
+  opp.x += opp.vx*dt;
+  opp.swing = Math.max(0,opp.swing-dt/.32);
   if (game.phase !== 'point') opp.knock = 0;
   const k = opp.knock;
   const air = k ? clamp((2.65-game.timer-.1)/1.95,0,1) : 0;
@@ -368,16 +313,19 @@ function step(dt, realDt) {
     const a = opponent.arms[name];
     if (k) opponent.pose(name,tmpA.set(a.side,.8,.2),null,damp(14,dt));
     else if (name==='right' && opp.swing>0) {
-      const reach = clamp((opp.x-pos.x-.86)*.75,-.9,.9);
-      const high = clamp((pos.y-2.2)*.68,-.95,.95);
+      const reach = chasing && opp.committed ? opp.reach + (opp.swing-.5)*.55 : .48;
+      const high = clamp((pos.y-1.41)*1.05,-.95,.95);
       opponent.pose(name,tmpA.set(reach,high,-.9),tmpB.set(reach,high,-1),damp(32,dt));
     } else opponent.pose(name,a.rest,a.restFore,damp(10,dt));
   }
-  if (chasing && opp.committed && opp.swing>0) {
+  opponent.bat.children[2].getWorldPosition(oppCenter);
+  oppSpeed.lerp(tmpA.subVectors(oppCenter,oppLast).divideScalar(Math.max(.001,dt)),damp(45,dt));
+  oppLast.copy(oppCenter);
+  if (chasing && opp.committed && opp.swing>0 && pos.z>OPP_Z) {
     const hit = contact(opponent.bat,table.spin);
     if (hit) {
       effects.hit(hit,camera,false);
-      sendToPlayer(pos,hit);
+      sendToPlayer(hit);
     }
   }
 }
@@ -399,15 +347,22 @@ function animateLegs(who, speedX, y) {
   }
 }
 
+const toChest = new THREE.Quaternion(), palm = V();
 function animateArms(dt) {
-  const live = tracked && performance.now() - trackedAt < 400;
+  const live = tracked && performance.now() - trackedAt < 280;
+  const r = player.chest.rotation;
+  const follow = damp(24,dt);
+  r.set(lerp(r.x,live?tracked.lean:0,follow),lerp(r.y,live?tracked.yaw:0,follow),
+    lerp(r.z,live?tracked.roll:0,follow),'YXZ');
+  toChest.copy(player.chest.quaternion).invert();
   for (const name of ['left', 'right']) {
     const a = player.arms[name];
     const seen = live && tracked.arms[name];
     if (seen) {
-      tmpA.fromArray(seen.upper);
-      const fore = seen.fore ? tmpB.fromArray(seen.fore) : null;
-      player.pose(name, tmpA, fore, damp(26, dt));
+      tmpA.fromArray(seen.upper).applyQuaternion(toChest);
+      const fore = seen.fore ? tmpB.fromArray(seen.fore).applyQuaternion(toChest) : null;
+      const grip = seen.grip ? palm.fromArray(seen.grip).applyQuaternion(toChest) : null;
+      player.pose(name,tmpA,fore,damp(53,dt),grip);
     } else if (me.swing > 0 && me.swingHand === name) {
       // 터치·키보드 스윙 동작
       const p = 1 - me.swing;
@@ -540,7 +495,8 @@ function chip(text, kind = '') {
   chipUntil = performance.now() + (kind ? 500 : 0);
 }
 
-const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],
+  [15,17],[15,19],[15,21],[16,18],[16,20],[16,22]];
 function drawSkeleton(points) {
   octx.clearRect(0, 0, overlay.width, overlay.height);
   if (!points) return;
@@ -558,11 +514,11 @@ function drawSkeleton(points) {
     octx.lineTo(...q);
     octx.stroke();
   }
-  for (const i of [0, 11, 12, 13, 14, 15, 16]) {
+  for (const i of Object.keys(points)) {
     const p = at(i);
     if (!p) continue;
     octx.beginPath();
-    octx.arc(p[0], p[1], overlay.width / 65, 0, Math.PI * 2);
+    octx.arc(p[0],p[1],overlay.width/(i>16?115:65),0,Math.PI*2);
     octx.fill();
   }
 }
@@ -574,7 +530,7 @@ function onPose(lm, world, t) {
     overlay.height = video.videoHeight;
     $('camera').style.aspectRatio = `${aspect}`;
   }
-  const result = motion.update(lm, world, t, aspect);
+  const result = motion.update(lm,world,t,aspect,performance.now()-t);
   drawSkeleton(result.points);
   const quiet = performance.now() > chipUntil;
   if (!result.visible) {
@@ -585,6 +541,10 @@ function onPose(lm, world, t) {
   tracked = result;
   trackedAt = performance.now();
   me.targetX = result.bodyX * 5.2;
+  if (!me.swing && !result.swings.length) {
+    const {left,right} = result.arms;
+    if (!!left?.raised !== !!right?.raised) player.hold(left?.raised?'left':'right');
+  }
   if (result.jump) { jump(result.jump.power); if (!result.swings.length) return; }
   if (result.swings.length) {
     const best = result.swings.reduce((a, b) => (b.power > a.power ? b : a));
@@ -626,7 +586,6 @@ $('again').addEventListener('click', restart);
 $('camera').addEventListener('click', enableCamera);
 
 // ── 터치 · 마우스 · 키보드 ──
-const keys = {};
 let touch = null;
 const stage = $('stage');
 stage.addEventListener('pointerdown', (e) => {

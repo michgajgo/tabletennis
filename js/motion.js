@@ -1,6 +1,6 @@
 // 카메라 관절 좌표 → 몸 위치, 점프, 양팔 자세, 스윙. 화면과 무관한 순수 계산.
 const NOSE = 0, L_SH = 11, R_SH = 12, L_EL = 13, R_EL = 14, L_WR = 15, R_WR = 16;
-const USED = [NOSE, L_SH, R_SH, L_EL, R_EL, L_WR, R_WR];
+const USED = [NOSE,L_SH,R_SH,L_EL,R_EL,L_WR,R_WR,17,18,19,20,21,22,23,24,27,28];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // One Euro 필터: 가만히 있으면 떨림을 줄이고, 빨리 움직이면 지연 없이 따라간다
@@ -39,17 +39,11 @@ export function createMotion() {
     return f(v, dt);
   }
 
-  function update(lm, world, tMs, aspect) {
+  function update(lm, world, tMs, aspect, latency = 0) {
     const t = tMs / 1000;
     const dt = lastT === null ? 1 / 30 : clamp(t - lastT, 1 / 120, 0.2);
     // 인식이 오래 끊기면 이전 움직임과 이어 계산하지 않는다
-    if (lastT !== null && t - lastT > 0.5) {
-      filters.clear();
-      liftHist = [];
-      hands.left.hist = [];
-      hands.right.hist = [];
-    }
-    lastT = t;
+    if (lastT !== null && t-lastT>1.2) reset();
     const out = { visible: false, bodyX: 0, lift: 0, jump: null, swings: [], arms: { left: null, right: null }, points: null, hint: '' };
     if (!lm) {
       out.hint = '몸이 안 보여요';
@@ -83,25 +77,39 @@ export function createMotion() {
       return out;
     }
     out.visible = true;
+    lastT = t;
 
     // 거울처럼 뒤집고, 가로세로 비율을 맞춘 좌표
     const X = (p) => (1 - p.x) * aspect;
     const midX = 1 - (ls.x + rs.x) / 2;
     const midY = (ls.y + rs.y) / 2;
+    const hips = P[23]?.v>.55 && P[24]?.v>.55;
+    const pelvisX = hips ? 1-(P[23].x+P[24].x)/2 : midX;
+    const bodyX = .68*midX+.32*pelvisX;
+    const shoulderDepth = W[L_SH] && W[R_SH] ? W[L_SH].z-W[R_SH].z : 0;
+    const yaw = Math.atan2(shoulderDepth,Math.max(.12,(W[L_SH]?.x??.2)-(W[R_SH]?.x??-.2)));
+    out.yaw = clamp(yaw,-1.05,1.05);
+    out.roll = clamp(Math.atan2(ls.y-rs.y,Math.max(.085,X(rs)-X(ls))),-.48,.48);
+    out.lean = hips && W[23] && W[24] && W[11] && W[12] ?
+      clamp(Math.atan2(W[11].z+W[12].z-W[23].z-W[24].z,1.05),-.6,.38) : 0;
     const width = Math.max(0.08, Math.hypot(X(ls) - X(rs), ls.y - rs.y));
     scale = scale === null ? width : scale + (width - scale) * Math.min(1, dt * (width > scale ? 4 : 0.8));
     const noseSeen = P[NOSE] && P[NOSE].v > 0.5;
     const noseY = noseSeen ? P[NOSE].y : midY - scale * 0.55;
 
     if (centerN < 20) {
-      centerSum += midX;
+      centerSum += bodyX;
       centerN++;
       center = clamp(centerSum / centerN, 0.35, 0.65);
     }
-    out.bodyX = clamp((midX - center) / 0.22, -1, 1);
+    out.bodyX = clamp((bodyX - center) / 0.22, -1, 1);
 
     // 점프: 어깨와 머리가 함께 빠르게 올라갈 때만 (팔만 들면 머리는 안 올라간다)
-    if (!base) base = { sh: midY, nose: noseY, scale };
+    const hipY = hips ? (P[23].y+P[24].y)/2 : null;
+    const footY = P[27]?.v>.6 && P[28]?.v>.6 ? Math.max(P[27].y,P[28].y) : null;
+    if (!base) base = { sh: midY, nose: noseY, scale, hipY, footY };
+    base.hipY ??= hipY;
+    base.footY ??= footY;
     const lift = (base.sh - midY) / scale;
     const noseLift = (base.nose - noseY) / scale;
     liftHist.push({ t, lift });
@@ -110,7 +118,9 @@ export function createMotion() {
     const vel = span > 0 ? (lift - liftHist[0].lift) / span : 0;
     out.lift = lift;
     const sameDistance = Math.abs(scale / base.scale - 1) < 0.2;
-    if (jumpArmed && sameDistance && lift > 0.2 && noseLift > 0.15 && vel > 0.9) {
+    const lowerLift = (hipY===null || base.hipY-hipY>.09*scale) &&
+      (footY===null || base.footY-footY>.045*scale);
+    if (jumpArmed && lowerLift && sameDistance && lift > 0.2 && noseLift > 0.15 && vel > 0.9) {
       jumpArmed = false;
       out.jump = { power: clamp((lift - 0.2) * 1.5 + vel * 0.12, 0, 1) };
     } else if (!jumpArmed && lift < 0.09) {
@@ -126,6 +136,8 @@ export function createMotion() {
     base.sh += (midY - base.sh) * k;
     base.nose += (noseY - base.nose) * k;
     base.scale += (scale - base.scale) * k;
+    if (hipY!==null) base.hipY += (hipY-base.hipY)*k;
+    if (footY!==null) base.footY += (footY-base.footY)*k;
 
     for (const [name, s, e, w] of [['left', L_SH, L_EL, L_WR], ['right', R_SH, R_EL, R_WR]]) {
       const hand = hands[name];
@@ -135,12 +147,26 @@ export function createMotion() {
 
       if (elSeen && W[s] && W[e]) {
         // 게임 좌표: x 거울, y 위쪽, z 음수가 앞(상대 쪽)
-        const dir = (a, b) => [a.x - b.x, a.y - b.y, (b.z - a.z) * 0.7];
-        out.arms[name] = {
-          upper: dir(W[s], W[e]),
-          fore: wrSeen && W[w] ? dir(W[e], W[w]) : null,
-        };
-      }
+        const dir = (a,b) => [a.x-b.x,a.y-b.y,(b.z-a.z)*.88];
+        const upper = dir(W[s],W[e]);
+        const fore = wrSeen && W[w] ? dir(W[e],W[w]) : null;
+        const tips = [w+2,w+4,w+6].filter(i=>P[i]?.v>.48 && W[i]);
+        let grip = null;
+        if (fore && tips.length>=2) {
+          grip = [0,0,0];
+          for (const i of tips) dir(W[w],W[i]).forEach((v,j)=>grip[j]+=v/tips.length);
+          if (Math.hypot(...grip)<.025) grip = null;
+        }
+        // Extrapolate only the most recent movement, bounded to 32ms and 4cm.
+        const predict = (v,prev) => !v || !prev ? v : v.map((x,j)=>{
+          const delta = x-prev[j];
+          return x+clamp(delta*clamp(latency/1000,0,.032)/dt, -.04,.04)*clamp(Math.abs(delta)/.025,0,1);
+        });
+        out.arms[name] = {upper:predict(upper,hand.upper),fore:predict(fore,hand.fore),grip};
+        hand.upper = upper;
+        hand.fore = fore;
+        out.arms[name].raised = wrSeen && wr.y<sh.y;
+      } else hand.upper = hand.fore = null;
 
       // 손목이 화면 밖이면 팔꿈치 움직임으로 대신 본다
       const tip = wrSeen ? wr : elSeen ? el : null;
@@ -159,7 +185,9 @@ export function createMotion() {
       const from = hand.hist[0];
       const dist = Math.hypot(now.x - from.x, now.y - from.y, now.z - from.z);
       const speed = dist / Math.max(1 / 60, t - from.t);
-      if (hand.armed && speed > 2.8 && dist > 0.33) {
+      const planar = Math.hypot(now.x-from.x,now.y-from.y);
+      const jumping = !jumpArmed || Math.abs(vel)>1;
+      if (hand.armed && speed > 2.8 && dist > .33 && (!jumping || planar>.37)) {
         hand.armed = false;
         hand.firedAt = t;
         out.swings.push({ hand: name, power: clamp((speed - 2.8) / 5, 0, 1), overhead: now.y < -0.2 });

@@ -59,3 +59,34 @@ export function contact(bat, spin) {
   }
   return null;
 }
+
+// Project each part onto the world vertical: even the end of a rotating leg can
+// touch the floor before the centre of the board. No per-frame corner arrays.
+export function floorClearance(spin) {
+  spin.updateMatrix();
+  const m = spin.matrix.elements;
+  let low = 0;
+  for (const {min,max} of boxes(spin)) {
+    low = Math.min(low, m[1]*(m[1]<0?max.x:min.x) + m[5]*(m[5]<0?max.y:min.y)
+      + m[9]*(m[9]<0?max.z:min.z));
+  }
+  return .025-low;
+}
+
+const netEdge = new T.Vector3();
+export function clipsNet(spin,court) {
+  const {x,y,z} = spin.parent.position;
+  if (Math.abs(z)>2.3 || y>3.7) return false;
+  spin.updateWorldMatrix(true,false);
+  inverse.copy(spin.matrixWorld).invert();
+  const left = Math.max(-court.post,x-2.3), right = Math.min(court.post,x+2.3);
+  if (right<=left) return false;
+  tri.a.set(left,0,0).applyMatrix4(inverse);
+  tri.b.set(right,0,0).applyMatrix4(inverse);
+  tri.c.set(right,court.height(right),0).applyMatrix4(inverse);
+  for (const box of boxes(spin)) if (box.intersectsTriangle(tri)) return true;
+  netEdge.set(left,court.height(left),0).applyMatrix4(inverse);
+  tri.b.copy(netEdge);
+  for (const box of boxes(spin)) if (box.intersectsTriangle(tri)) return true;
+  return false;
+}
