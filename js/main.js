@@ -1,9 +1,9 @@
 import { contact, clipsNet, floorClearance } from './contact.js?v=6';
-import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=7';
+import { flight, strike, at, intercept, FLOOR, technique } from './flight.js?v=8';
 import * as THREE from '../vendor/three.module.min.js';
 import { buildCourt, buildCharacter, buildTable, court } from './world.js?v=5';
-import { createEffects } from './effects.js?v=4';
-import { createMotion } from './motion.js?v=7';
+import { createEffects } from './effects.js?v=8';
+import { createMotion } from './motion.js?v=8';
 import { startCamera, startPose } from './pose.js?v=4';
 import { sound, unlockAudio } from './audio.js';
 
@@ -20,6 +20,8 @@ const GRAVITY = 34;
 const WIN_SCORE = 7;
 // The camera reports a swing a moment after it starts, so keep it live briefly.
 const SWING_WINDOW = .55;
+// Shoulder widths per second: only an all-out swing can put the table out.
+const OUT_SPEED = 12.5;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 let pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
@@ -82,6 +84,8 @@ let session=0, lostFrames=0;
 const incident = V(), oppSpeed = V(), oppLast = V(), oppCenter = V();
 function serve() {
   game.rally = 0;
+  game.incomingOut = false;
+  effects.clearPit();
   opp.swing = 1;
   const from = V(opp.x,2.6,opp.z+1.4);
   const aim = clamp(.55*me.x+rand(-1.45,1.45)+(player.holding==='left'?-.65:.65),-4,4);
@@ -104,8 +108,13 @@ function sendToPlayer(hit) {
     const pos=table.group.position;
     const fraction=clamp((depth-pos.z)/(me.z-1-pos.z),.45,1);
     const aim=lerp(pos.x,target,fraction);
-    game.flight = strike(table.group.position,incident,opponent.bat,oppSpeed,hit,1,false,
-      {aim,depth,assist:stretched?.79:.91,pace:16+pressure*4.2});
+    const control = {aim,depth,assist:stretched?.79:.91,pace:16+pressure*4.2};
+    // Pulled wide late in a rally, the opponent sometimes hits out.
+    const miss = stretched && game.rally>=2 && Math.random()<.22;
+    if (miss && game.rally%2) Object.assign(control,{aim:side*(court.singles+4),assist:1});
+    else if (miss) control.depth = court.baseline+3.6;
+    game.incomingOut = miss;
+    game.flight = strike(table.group.position,incident,opponent.bat,oppSpeed,hit,1,false,control);
   }
   game.t = 0;
   game.swungAt = null;
@@ -129,15 +138,22 @@ function sampleBat(dt) {
 function returnShot(hit) {
   me.live = 0;
   const pos = table.group.position;
-  const armSpeed = Math.max(me.stroke.speed??(2.8+me.power*9),tracked?.arms[me.swingHand]?.speed??0);
+  const armSpeed = me.armPeak??(2.8+me.power*9);
   const stroke = {...me.stroke,power:Math.max(me.power,clamp((armSpeed-2.8)/5,0,1))};
   const kind = technique(stroke,me.y>.35,velocity.length());
   const smash = kind==='스매시';
   const input = me.stroke.aim;
   const aim = input==null ? undefined : court.singles*.94*Math.tanh(input*2.05);
-  game.flight = strike(pos,incident,player.bat,velocity,hit,-1,smash,{kind,aim,armSpeed});
+  // Full force on a sharp angle, or swung steeply upwards, sails out.
+  const wild = armSpeed>=OUT_SPEED;
+  const wide = wild && Math.abs(input??0)>.72, long = wild && !wide && me.stroke.up>.55;
+  const control = {kind,aim,armSpeed};
+  if (wide) Object.assign(control,{aim:Math.sign(input)*(court.singles+4),assist:1});
+  if (long) control.depth = court.baseline+3.6;
+  game.flight = strike(pos,incident,player.bat,velocity,hit,-1,smash,control);
+  opp.letGo = wide || long;
   const landing = game.flight.segments[0].to.x;
-  chip(`${kind} · ${Math.abs(landing)<1?'중앙':landing<0?'왼쪽':'오른쪽'}`,'swing');
+  chip(opp.letGo ? `${kind} · 너무 셌어요` : `${kind} · ${Math.abs(landing)<1?'중앙':landing<0?'왼쪽':'오른쪽'}`,'swing');
   game.t = 0;
   game.phase = 'outgoing';
   game.smash = smash;
@@ -173,6 +189,7 @@ function swing(data) {
   me.live = SWING_WINDOW;
   if (game.phase==='incoming') game.swungAt = game.t;
   me.power = data.power;
+  me.armPeak = data.speed;
   me.stroke = data;
   me.swingHand = data.hand;
   player.hold(data.hand);
@@ -221,7 +238,7 @@ function point(winner,reason) {
   game.score[i]++;
   $('score').textContent = `${game.score[0]} : ${game.score[1]}`;
   game.phase = 'point';
-  game.timer = decided() ? 2.5 : 2.05;
+  game.timer = decided() ? 3 : 2.7;
   const pos = table.group.position;
   const far=winner==='me';
   const actor=far?opponent:player;
@@ -229,9 +246,13 @@ function point(winner,reason) {
   const dir=far?-1:1;
   game.knock={actor,start,dir,side:Math.sign(start.x-pos.x)||1,duration:game.timer};
   table.group.visible=false;
-  effects.shatter(pos,dir);
-  effects.flash('#ff775c',.64,9);
-  effects.blast(V(start.x,.08,start.z));
+  // The table buries itself on the loser's side, between the net and the loser.
+  const hole = V(clamp(pos.x,-court.singles+1,court.singles-1),.08,dir*clamp(dir*pos.z,4,13));
+  effects.crater(hole);
+  effects.shatter(V(hole.x,1.2,hole.z),dir);
+  effects.flash('#ff775c',.72,7);
+  effects.blast(hole);
+  game.knock.side = Math.sign(start.x-hole.x)||game.knock.side;
   Object.assign(fx,{hitStop:.075,shake:.92,slow:.44,slowRate:.52,closeUp:0});
   sound.crash();
   if (far) sound.point(); else sound.lose();
@@ -239,11 +260,14 @@ function point(winner,reason) {
 
 function animateKnock(dt) {
   const {actor,start,dir,side,duration}=game.knock;
-  const air=clamp((duration-game.timer-.045)/1.55,0,1);
-  const high=dir<0?8.8:6.2;
-  actor.root.position.set(start.x+side*air*4.3,
-    (1-air)*start.y+4*high*air*(1-air),start.z+dir*air*(dir<0?11:7));
-  actor.body.rotation.set(air*Math.PI*4,side*air*Math.PI*2,side*air*Math.PI*2);
+  const air=clamp((duration-game.timer-.06)/2.1,0,1);
+  // Blasted off fast, then hanging: the far player clears the fence, the near one
+  // stays in front of the camera.
+  const out=1-(1-air)**2, far=dir<0;
+  actor.root.position.set(start.x+side*out*(far?7:6),
+    (1-air)*start.y+4*(far?9.5:5)*air*(1-air*.72),start.z+dir*out*(far?9:5));
+  actor.root.scale.setScalar(.64*(far?1+.8*out:1));
+  actor.body.rotation.set(out*Math.PI*7,side*out*Math.PI*4,side*out*Math.PI*3);
   animateLegs(actor,0,2);
   for (const name of ['left','right']) {
     const a=actor.arms[name];
@@ -254,6 +278,7 @@ function animateKnock(dt) {
 function resetKnock() {
   if (!game.knock) return;
   game.knock.actor.body.rotation.set(0,0,0);
+  game.knock.actor.root.scale.setScalar(.64);
   game.knock=null;
   velocity.set(0,0,0);
   sampledHand=null;
@@ -273,6 +298,7 @@ function finish() {
 
 function restart() {
   resetKnock();
+  effects.clearPit();
   game.score = [0, 0];
   $('score').textContent = '0 : 0';
   $('result').hidden = true;
@@ -338,7 +364,7 @@ function step(dt, realDt) {
   const oldX = me.x;
   // Run to the incoming table by itself, leaving the arm to the player.
   const steering = keys.ArrowLeft||keys.KeyA||keys.ArrowRight||keys.KeyD||touch?.moved;
-  if (game.phase==='incoming' && !steering) {
+  if (game.phase==='incoming' && !steering && !game.incomingOut) {
     const dest = intercept(game.flight,me.z-1).x + (player.holding==='left'?1.05:-1.05);
     me.targetX = clamp(dest,-court.singles,court.singles);
   }
@@ -369,7 +395,7 @@ function step(dt, realDt) {
   if (game.phase === 'incoming' && me.live > 0 && pos.z > 0) {
     let hit = contact(player.bat, table.spin);
     const ahead = pos.z-me.z;
-    if (!hit && ahead>-3.6 && ahead<2.4 && Math.abs(pos.x-me.x)<3.4 && pos.y<5.8) {
+    if (!hit && !game.incomingOut && ahead>-3.6 && ahead<2.4 && Math.abs(pos.x-me.x)<3.4 && pos.y<5.8) {
       hit = pos.clone();
       hit.assisted = true;
     }
@@ -383,7 +409,7 @@ function step(dt, realDt) {
   if (chasing) {
     opp.reaction -= dt;
     goal = opp.reaction > 0 ? opp.x : clamp(opp.aim+1.02,-court.singles,court.singles);
-    if (!opp.committed && opp.reaction <= 0 && opp.arrival-game.t < .17) {
+    if (!opp.committed && !opp.letGo && opp.reaction <= 0 && opp.arrival-game.t < .17) {
       opp.swing = 1;
       opp.committed = true;
       opp.reach = clamp((opp.x-opp.aim-.55)*1.1,-.9,.9);
@@ -479,8 +505,8 @@ function updateCamera(dt) {
     const {actor,dir,start}=game.knock;
     const p=actor.root.position;
     if (dir<0) {
-      wantLook.set(p.x*.7,2+p.y*.59,-9);
-      wantPos.set(start.x*.4,7.5,19);
+      wantLook.set(p.x*.6,1+p.y*.5,-10);
+      wantPos.set(start.x*.4,13,25);
     } else {
       wantLook.set(p.x,1.4+p.y*.76,p.z-2);
       wantPos.set(start.x-4,8,p.z+15);
@@ -657,6 +683,8 @@ function onPose(lm, world, t) {
   }
   tracked = result;
   lostFrames=0;
+  // The arm keeps speeding up after the swing is first seen.
+  if (me.live>0 && me.armPeak!=null) me.armPeak = Math.max(me.armPeak,result.arms[me.swingHand]?.speed??0);
   if (!samples || performance.now()-trackedAt>650) { seenSince=performance.now(); samples=0; }
   trackedAt = performance.now();
   samples++;
